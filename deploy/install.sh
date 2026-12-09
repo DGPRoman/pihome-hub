@@ -16,6 +16,9 @@ UNIT_NAME="$(basename -- "$UNIT_SOURCE")"
 # The daily fetch of the Android app's latest release.
 APP_UPDATE_UNITS=(pihome-hub-app-update.service pihome-hub-app-update.timer)
 APP_UPDATE_TIMER=pihome-hub-app-update.timer
+# The daily update of the hub itself, from vX.Y.Z tags on main.
+SELF_UPDATE_UNITS=(pihome-hub-self-update.service pihome-hub-self-update.timer)
+SELF_UPDATE_TIMER=pihome-hub-self-update.timer
 REPO_ROOT="$(dirname -- "$DEPLOY_DIR")"
 readonly DEPLOY_DIR UNIT_SOURCE UNIT_NAME REPO_ROOT
 
@@ -151,7 +154,7 @@ fi
 
 say "installing $UNIT_NAME"
 install -m 644 -o root -g root "$UNIT_SOURCE" "/etc/systemd/system/$UNIT_NAME"
-for unit in "${APP_UPDATE_UNITS[@]}"; do
+for unit in "${APP_UPDATE_UNITS[@]}" "${SELF_UPDATE_UNITS[@]}"; do
     say "installing $unit"
     install -m 644 -o root -g root "$DEPLOY_DIR/$unit" "/etc/systemd/system/$unit"
 done
@@ -160,6 +163,7 @@ systemctl enable "$UNIT_NAME" >/dev/null
 # Started now as well as enabled, so the first release arrives today rather than
 # after the next reboot.
 systemctl enable --now "$APP_UPDATE_TIMER" >/dev/null
+systemctl enable --now "$SELF_UPDATE_TIMER" >/dev/null
 
 # -- Admin tool --------------------------------------------------------------
 

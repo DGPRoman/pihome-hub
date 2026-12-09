@@ -1,0 +1,15 @@
+# Once a day, late morning: the hub switches lights after dark, and a restart is
+# best taken while nobody needs one. Persistent: a Pi that was off at the time
+# catches up at boot, after the hub has started.
+
+[Unit]
+Description=Update pihome-hub to its latest release daily
+Documentation=https://github.com/DGPRoman/pihome-hub
+
+[Timer]
+OnCalendar=*-*-* 10:00
+RandomizedDelaySec=3h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

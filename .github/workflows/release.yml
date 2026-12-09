@@ -1,0 +1,45 @@
+name: Release
+
+# A vX.Y.Z tag on main is a release: pihome-hub-self-update.timer installs the
+# newest one on every Pi. This checks the tag is one the updater will take, and
+# records it as a GitHub release so there is a page saying what changed. The Pi
+# needs no asset from it: it fetches the tag itself, and git checks every object.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Check the tag and publish the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: The tag names pyproject's version, and main contains it
+        # A tag anywhere but main is ignored by the updater; one that disagrees with
+        # the package's version would install under the wrong name.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match pyproject.toml's version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG is not on main, so no Pi will install it"
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"

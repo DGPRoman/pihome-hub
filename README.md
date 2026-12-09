@@ -548,10 +548,12 @@ sudo systemctl start pihome-hub.service
 sudo grep PIHOME_RELAY_API_KEY /etc/pihome-hub/hub.env
 ```
 
-Upgrading is `git -C /opt/pihome-hub pull` and the same script again. It rewrites neither
-a generated key nor an edited YAML file, and on a host that is already configured it
-restarts the service and waits for `/health` before claiming success. Replacing the Pi
-rather than upgrading it: [Moving to another Pi](docs/migration.md).
+Upgrading happens by itself, from releases: see [Updates](#updates). By hand it is
+`git -C /opt/pihome-hub pull` and the same script again, which is also how a change to
+the units or to the script itself reaches a Pi. It rewrites neither a generated key nor
+an edited YAML file, and on a host that is already configured it restarts the service and
+waits for `/health` before claiming success. Replacing the Pi rather than upgrading it:
+[Moving to another Pi](docs/migration.md).
 
 | Path | Ownership | Holds |
 | --- | --- | --- |
@@ -560,6 +562,7 @@ rather than upgrading it: [Moving to another Pi](docs/migration.md).
 | `/etc/pihome-hub/relays.yaml` | `root:pihome`, `640` | the wiring |
 | `/etc/systemd/system/pihome-hub.service` | `root` | the unit |
 | `/usr/local/sbin/pihome-hub-admin` | `root`, `755` | the account tool, run as `pihome` against the state directory |
+| `/etc/systemd/system/pihome-hub-self-update.{service,timer}` | `root` | the daily update of the hub, below |
 
 **Two permissions, because two different things read them.** `hub.env` is opened by systemd
 as PID 1, which passes the values in as environment — so the service account never needs
@@ -632,6 +635,52 @@ loopback: reaching it from the LAN means setting `PIHOME_HOST`, and since it spe
 HTTP with a static key, that should mean a VPN or a reverse proxy terminating TLS, not an
 open port.
 
+### Updates
+
+A release is a `vX.Y.Z` tag on `main`. `pihome-hub-self-update.timer`, which the script
+installs and starts, runs `pihome-hub-admin hub update` once a day in the late morning,
+while no light is waiting on the hub:
+
+1. fetch `main` and its tags into `/opt/pihome-hub`, and pick the newest tag `main`
+   contains. A checkout already at or past it is current, and nothing else happens;
+2. copy `.venv` aside, check the tag out, and install it the way `install.sh` does: the
+   hashed lockfile, then the package;
+3. restart `pihome-hub.service` and wait for `/health` to answer several times in a row;
+4. if it does not, put the old `.venv` and the old commit back and restart again. The
+   unit then exits non-zero, so `systemctl --failed` shows it, and the next day's run
+   tries again.
+
+```bash
+sudo systemctl start pihome-hub-self-update.service   # now, rather than tomorrow
+journalctl -u pihome-hub-self-update                   # what it did
+systemctl list-timers pihome-hub-self-update.timer     # when it runs next
+```
+
+It will not install over local changes to tracked files, and it does not start a hub that
+is stopped: with nothing running there is nothing to judge the new release by. It updates
+the code, not the units: a release that changes `deploy/` says so, and is followed by
+`sudo /opt/pihome-hub/deploy/install.sh`.
+The checkout is left detached at the release tag; `git switch main` takes it back to
+following `main` by hand, and the next release detaches it again.
+
+**Tags in the checkout, not a downloaded wheel.** `/opt/pihome-hub` is already a git
+checkout and the lockfile lives in it, so fetching a tag brings the code and its pinned
+dependencies together, and the checkout never falls behind what is running. git checks
+what it fetches more thoroughly than one published `.sha256` would: every object is named
+by its hash, the fetch runs with `transfer.fsckObjects`, a tag that moves after it was
+fetched is refused rather than followed, and a tag that is not on `main` is never a
+release. A checksum served from the same GitHub release, over the same connection, would
+add nothing to that. [`release.yml`](.github/workflows/release.yml) checks a pushed tag
+matches `pyproject.toml`'s version and is on `main`, and publishes the release notes.
+
+**Root, with the rest taken away.** `/opt/pihome-hub` belongs to root so that a hub
+compromised as `pihome` cannot rewrite its own code, which leaves root to update it, and
+restarting a unit is root's too. The unit keeps that and little else: no capabilities at
+all, the whole filesystem read-only except the checkout and its own cache, `/etc/pihome-hub`
+and the state directory not even visible, no devices, `NoNewPrivileges`. Publishing a
+release is cutting a tag, so whoever can push tags to `main` can run code on the Pi; that
+is the same trust the manual `git pull` gave GitHub.
+
 ## Project layout
 
 ```
@@ -663,7 +712,7 @@ src/pihome_hub/
 ├── accounts/          users, roles, and scrypt password hashing
 └── storage/           the SQLite file: connection pragmas and schema versioning
 config/                *.example.yaml — copy and edit; the real files are ignored
-deploy/                pihome-hub.service, the app update timer and install.sh — provisioning a Pi
+deploy/                pihome-hub.service, the app and hub update timers and install.sh — provisioning a Pi
 docs/                  architecture.md, devices.md, troubleshooting.md, migration.md
 tests/                 runs without hardware, against the mock backend
 ```

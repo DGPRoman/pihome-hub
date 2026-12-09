@@ -10,6 +10,10 @@ joining by invitation, and to the app itself when a newer one is there. ``app
 update`` fetches the latest release; a daily timer runs it. They need no database,
 and so open none.
 
+``hub update`` brings the hub itself to its latest release and rolls back one that
+fails its health check. It runs as root, from its own daily timer, and opens no
+database either.
+
 Nothing here takes a password as an argument. A command line is visible in ``ps``
 to every account on the machine and is written to shell history, and a password
 that has reached either is a password to change.
@@ -30,6 +34,9 @@ from pihome_hub.accounts import AccountError, Role, SessionStore, UserStore, che
 from pihome_hub.android import AndroidApp, AppFile, NotAnApkError, install_apk
 from pihome_hub.android_release import REPOSITORY, Outcome, ReleaseError, update
 from pihome_hub.config import resolve_android_app_path, resolve_database_path
+from pihome_hub.self_update import DEFAULT_HEALTH_URL, DEFAULT_ROOT, UpdateError
+from pihome_hub.self_update import Outcome as HubOutcome
+from pihome_hub.self_update import update as update_hub
 from pihome_hub.storage import StorageError, prepare_database
 
 PROGRAM: Final = "pihome-hub-admin"
@@ -49,6 +56,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "app":
             target: Path = args.path if args.path is not None else resolve_android_app_path()
             args.run_app(args, target)
+        elif args.command == "hub":
+            args.run_hub(args)
         else:
             path: Path = args.database if args.database is not None else resolve_database_path()
             _refuse_to_write_as_the_wrong_user(path)
@@ -60,6 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         StorageError,
         NotAnApkError,
         ReleaseError,
+        UpdateError,
         OSError,
     ) as exc:
         sys.stderr.write(f"{PROGRAM}: {exc}\n")
@@ -162,6 +172,18 @@ def _app_update(args: argparse.Namespace, target: Path) -> None:
         _out(f"{result.release.tag} is the latest release, and already offered")
         return
     _out(f"installed {result.release.tag}: {_described(target, result.app)}")
+
+
+def _hub_update(args: argparse.Namespace) -> None:
+    result = update_hub(args.root, health_url=args.health_url)
+    if result.outcome is HubOutcome.NO_RELEASE:
+        _out("main has no vX.Y.Z release tag yet; nothing to update to")
+    elif result.outcome is HubOutcome.CURRENT:
+        _out(f"{result.tag} is the latest release, and already installed")
+    elif result.outcome is HubOutcome.HUB_NOT_RUNNING:
+        _out(f"{result.tag} is out, but the hub is not running, so it was not installed")
+    else:
+        _out(f"updated to {result.tag} from {(result.previous or '')[:12]}, and it is healthy")
 
 
 def _described(target: Path, app: AppFile) -> str:
@@ -277,6 +299,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
     remove = app_commands.add_parser("remove", help="stop offering the app")
     remove.set_defaults(run_app=_app_remove)
+
+    hub = commands.add_parser("hub", help="the hub's own release")
+    hub_commands = hub.add_subparsers(dest="hub_command", required=True)
+    hub_update = hub_commands.add_parser(
+        "update",
+        help="install the latest release, restart, and roll back if /health does not answer",
+    )
+    hub_update.add_argument(
+        "--root",
+        type=Path,
+        default=DEFAULT_ROOT,
+        metavar="PATH",
+        help=f"the checkout deploy/install.sh installed from (default: {DEFAULT_ROOT})",
+    )
+    hub_update.add_argument(
+        "--health-url",
+        default=DEFAULT_HEALTH_URL,
+        metavar="URL",
+        help=f"the hub's /health, if hub.env moves PIHOME_PORT (default: {DEFAULT_HEALTH_URL})",
+    )
+    hub_update.set_defaults(run_hub=_hub_update)
 
     return parser
 

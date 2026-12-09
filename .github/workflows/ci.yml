@@ -81,7 +81,8 @@ jobs:
           sudo ln -sf /usr/bin/true /opt/pihome-hub/.venv/bin/pihome-hub-admin
 
           output=$(systemd-analyze verify deploy/pihome-hub.service \
-            deploy/pihome-hub-app-update.service deploy/pihome-hub-app-update.timer 2>&1)
+            deploy/pihome-hub-app-update.service deploy/pihome-hub-app-update.timer \
+            deploy/pihome-hub-self-update.service deploy/pihome-hub-self-update.timer 2>&1)
           if [ -n "$output" ]; then
             echo "$output"
             echo "::error file=deploy/pihome-hub.service::systemd-analyze reported a problem"
