@@ -105,6 +105,9 @@ class AutomationEngine:
         #: because it is held across a relay write, which is far too long to keep
         #: the event loop from reading a hold.
         self._switching = threading.Lock()
+        #: Called, with no arguments, when what this engine adds to a relay's
+        #: representation changes: its automation switch, or a hold starting or ending.
+        self._listeners: list[Callable[[], None]] = []
 
         self._validate_references(sensors)
 
@@ -173,7 +176,30 @@ class AutomationEngine:
         if hold is None or hold.task.done():
             return False
         hold.loop.call_soon_threadsafe(hold.task.cancel)
+        self._announce()
         return True
+
+    def add_listener(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` when a relay's automation switch or hold changes.
+
+        It must be quick and must not raise.
+        """
+        with self._lock:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: Callable[[], None]) -> None:
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+    def _announce(self) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener()
+            except Exception:
+                logger.exception("an automation change listener failed")
 
     def automatic(self, relay_id: str) -> bool:
         """Whether the rules may switch this relay: true unless a person said otherwise."""
@@ -216,6 +242,7 @@ class AutomationEngine:
                     self._automation_off.discard(relay_id)
                 else:
                     self._automation_off.add(relay_id)
+            self._announce()
             if automatic:
                 return
 
@@ -399,6 +426,7 @@ class AutomationEngine:
                 task=task,
                 loop=loop,
             )
+        self._announce()
 
     async def _revert_after(self, rule: AutomationRule, relay_id: str, applied: bool) -> None:
         assert rule.then.hold_seconds is not None  # noqa: S101 - guarded by the caller
@@ -442,6 +470,7 @@ class AutomationEngine:
         finally:
             with self._lock:
                 self._holds.pop(relay_id, None)
+            self._announce()
 
     def _cancel_hold(self, relay_id: str) -> None:
         """Call off a pending revert from the loop that owns it."""
@@ -449,6 +478,7 @@ class AutomationEngine:
             hold = self._holds.pop(relay_id, None)
         if hold is not None and not hold.task.done():
             hold.task.cancel()
+            self._announce()
 
     async def aclose(self) -> None:
         """Cancel every pending hold and wait for the tasks to finish unwinding."""

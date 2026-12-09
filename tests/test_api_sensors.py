@@ -147,6 +147,7 @@ class TestReading:
                 "last_seen": None,
                 "motion": None,
                 "motion_updated_at": None,
+                "last_motion_at": None,
                 "temperature": None,
                 "humidity": None,
                 "climate_updated_at": None,

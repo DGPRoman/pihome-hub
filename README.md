@@ -312,6 +312,7 @@ replaying it does not produce the same result twice.
 | `GET` | `/v1/sensors` | Every sensor, its latest reading, and whether it is stale |
 | `GET` | `/v1/sensors/{id}` | Read one sensor |
 | `POST` | `/v1/sensors/{id}/readings` | Push a reading — **sensor key**, not the relay key |
+| `GET` | `/v1/events` | [Live changes](#live-changes) to relays and sensors, as server-sent events |
 | `GET` | `/v1/automation/rules` | Every configured rule, including the disabled ones |
 | `GET` | `/v1/devices` | Every declared HTTP device, where it announced itself, and what it last answered |
 | `GET` | `/v1/devices/{id}` | Read one device |
@@ -374,6 +375,47 @@ $ curl -X POST -H "X-API-Key: $SENSOR_KEY" -H 'Content-Type: application/json' \
 
 $ curl -H "X-API-Key: $RELAY_KEY" http://127.0.0.1:5002/v1/sensors/porch-motion
 {"id":"porch-motion","label":"Porch motion","stale":false,"motion":true,...}
+```
+
+A sensor carries `last_motion_at` beside `motion`: when motion was last reported as
+seen. `motion_updated_at` moves on every report, "no motion" included, so only
+`last_motion_at` answers "when did something last move" — and it keeps the answer for a
+movement too short for any poll to have caught. It is `null` until the first motion
+since the hub started.
+
+### Live changes
+
+`GET /v1/events` keeps the connection open and sends
+[server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html),
+for a client that has the house on screen. Any session or the relay key may open one,
+as with any read.
+
+| Event | Data | When |
+|---|---|---|
+| `relays` | `{"relays": [...]}`, as `GET /v1/relays` | At the start, and after any relay changes state, has its automation switched, or gains or loses a hold |
+| `sensors` | `{"sensors": [...]}`, as `GET /v1/sensors` | At the start |
+| `sensor` | one sensor, as `GET /v1/sensors/{id}` | After that sensor reports |
+
+The stream opens with the whole house, so a client that reconnects — after the phone
+slept, say — is current again without a separate read. Changes that pile up while a
+client is slow are merged: it gets the house as it is now, once, not every state it
+missed. A `: keep-alive` comment every 15 seconds keeps proxies from closing a quiet
+stream. The hub ends each stream after 30 minutes and the client reconnects, which is
+when its session is checked again, so signing out or losing a role reaches open
+streams too. At most 32 streams are open at once; the next gets `503`.
+
+```console
+$ curl -N -H "X-API-Key: $RELAY_KEY" http://127.0.0.1:5002/v1/events
+retry: 3000
+
+event: relays
+data: {"relays":[{"id":"porch-light","label":"Porch light","on":false,...}]}
+
+event: sensors
+data: {"sensors":[{"id":"porch-motion","motion":false,"last_motion_at":null,...}]}
+
+event: sensor
+data: {"id":"porch-motion","motion":true,"last_motion_at":"2026-12-09T14:02:11Z",...}
 ```
 
 ## Automation
@@ -590,6 +632,7 @@ src/pihome_hub/
 ├── security.py        API-key authentication, three scopes
 ├── web.py             serving the built web client, when one is configured
 ├── ratelimit.py       failure counting behind the 429
+├── live.py            tells open event streams what changed
 ├── logging.py         stdout logging, text or JSON
 ├── api/
 │   ├── system.py      /health — unversioned, unauthenticated

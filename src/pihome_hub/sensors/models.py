@@ -97,6 +97,11 @@ class DeviceSnapshot(BaseModel):
     last_seen: datetime | None = None
     motion: bool | None = None
     motion_updated_at: datetime | None = None
+    #: When motion was last reported as seen. Unlike ``motion_updated_at``, which
+    #: moves on every report including "no motion", this answers "when did
+    #: something last move", and it survives a pulse too short for any client
+    #: poll to catch. ``None`` until the first motion since the hub started.
+    last_motion_at: datetime | None = None
     temperature: float | None = None
     humidity: float | None = None
     climate_updated_at: datetime | None = None

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from pihome_hub.relays.backend import RelayBackend
 from pihome_hub.relays.errors import (
@@ -41,6 +41,9 @@ class RelayService:
         # one, silently collapsing two presses into one. Reentrant because the group
         # operations hold the lock while calling the single-relay path.
         self._lock = threading.RLock()
+        #: Called, with no arguments, after a relay's state changes. The service does
+        #: not know who listens; the lifespan uses it to tell open clients.
+        self._listeners: list[Callable[[], None]] = []
 
         seen_pins: dict[int, str] = {}
         for relay in relays:
@@ -118,8 +121,32 @@ class RelayService:
                 # and of the two ways to be wrong, reporting a relay as on when it
                 # might be off is the one that gets somebody hurt.
                 raise RelayHardwareError(relay.id, relay.pin, exc, action="drive") from exc
+            changed = self._state[relay.id] != on
             self._state[relay.id] = on
+        if changed:
+            self._announce()
         return on
+
+    def add_listener(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` after any relay changes state. It must be quick and not raise."""
+        with self._lock:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: Callable[[], None]) -> None:
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+    def _announce(self) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener()
+            except Exception:
+                # A listener is a courtesy to whoever is watching. Failing it must not
+                # turn a relay write that succeeded into an error.
+                logger.exception("a relay change listener failed")
 
     def turn_on(self, relay_id: str) -> bool:
         return self._set(relay_id, on=True)

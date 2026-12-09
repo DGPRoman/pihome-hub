@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import cast
@@ -21,6 +22,7 @@ from pihome_hub.api.system import router as system_router
 from pihome_hub.api.v1.automation import router as automation_router
 from pihome_hub.api.v1.devices import announce_router
 from pihome_hub.api.v1.devices import read_router as device_read_router
+from pihome_hub.api.v1.events import router as events_router
 from pihome_hub.api.v1.relays import router as relays_router
 from pihome_hub.api.v1.sensors import ingest_router, read_router
 from pihome_hub.api.v1.session import router as session_router
@@ -40,6 +42,7 @@ from pihome_hub.devices import (
     load_devices,
 )
 from pihome_hub.devices.poller import DevicePoller
+from pihome_hub.live import RELAYS_TOPIC, LiveEvents, sensor_topic
 from pihome_hub.logging import configure_logging
 from pihome_hub.ratelimit import FailureLimiter
 from pihome_hub.relays import (
@@ -176,6 +179,39 @@ def _restore_automatic(engine: AutomationEngine) -> None:
         logger.info("automation is off for some relays", extra={"relays": sorted(turned_off)})
 
 
+def _start_live(
+    app: FastAPI, service: RelayService, engine: AutomationEngine, sensors: SensorStore
+) -> Callable[[], None]:
+    """Start telling open clients about changes. Returns what stops it.
+
+    The relay service, engine and sensor store say what changed; this passes it on
+    to every open event stream. The listeners are removed again on the way out,
+    because a relay service or sensor store handed in by a caller outlives this app.
+    Call inside the running loop.
+    """
+    live = LiveEvents()
+    live.bind(asyncio.get_running_loop())
+    app.state.live = live
+
+    def relays_changed() -> None:
+        live.notify(RELAYS_TOPIC)
+
+    def sensor_reported(device_id: str) -> None:
+        live.notify(sensor_topic(device_id))
+
+    service.add_listener(relays_changed)
+    engine.add_listener(relays_changed)
+    sensors.add_listener(sensor_reported)
+
+    def stop() -> None:
+        live.close()
+        service.remove_listener(relays_changed)
+        engine.remove_listener(relays_changed)
+        sensors.remove_listener(sensor_reported)
+
+    return stop
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Acquire and release the relay service for the lifetime of the process.
@@ -205,6 +241,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Before the first reading can arrive, or a rule would switch on a light somebody
     # told the house to leave alone.
     _restore_automatic(engine)
+
+    stop_live = _start_live(app, service, engine, sensors)
 
     if getattr(app.state, "devices", None) is None:
         app.state.devices = build_device_registry(settings)
@@ -255,6 +293,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The poller first: it is the only thing here that both holds a socket and
         # writes to the database, and letting a cycle land after the rest has gone
         # is how shutdown produces a traceback nobody can act on.
+        stop_live()
         if poller is not None:
             await poller.aclose()
         # Cancel pending holds next: a revert firing against a closed relay service
@@ -397,6 +436,7 @@ def create_app(
     app.include_router(users_router)
     app.include_router(relays_router)
     app.include_router(read_router)
+    app.include_router(events_router)
     app.include_router(ingest_router)
     app.include_router(automation_router)
     app.include_router(device_read_router)
