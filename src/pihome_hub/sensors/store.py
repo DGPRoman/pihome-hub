@@ -8,6 +8,7 @@ so the gap after a restart closes on its own.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -20,6 +21,8 @@ from pihome_hub.sensors.models import (
     SensorDevice,
     SensorReading,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -34,6 +37,7 @@ class _DeviceState:
     last_seen: datetime | None = field(default=None)
     motion: bool | None = field(default=None)
     motion_updated_at: datetime | None = field(default=None)
+    last_motion_at: datetime | None = field(default=None)
     temperature: float | None = field(default=None)
     humidity: float | None = field(default=None)
     climate_updated_at: datetime | None = field(default=None)
@@ -51,6 +55,8 @@ class SensorStore:
         self._clock = clock
         self._lock = threading.Lock()
         self._states: dict[str, _DeviceState] = {}
+        #: Called with a device id after that device's reading is recorded.
+        self._listeners: list[Callable[[str], None]] = []
 
         for device in devices:
             if device.id in self._states:
@@ -75,6 +81,7 @@ class SensorStore:
             last_seen=state.last_seen,
             motion=state.motion,
             motion_updated_at=state.motion_updated_at,
+            last_motion_at=state.last_motion_at,
             temperature=state.temperature,
             humidity=state.humidity,
             climate_updated_at=state.climate_updated_at,
@@ -96,6 +103,8 @@ class SensorStore:
             if reading.motion is not None:
                 state.motion = reading.motion
                 state.motion_updated_at = now
+                if reading.motion:
+                    state.last_motion_at = now
             if reading.temperature is not None:
                 state.temperature = reading.temperature
             if reading.humidity is not None:
@@ -103,9 +112,26 @@ class SensorStore:
             if reading.has_climate:
                 state.climate_updated_at = now
 
-            return RecordedReading(
+            recorded = RecordedReading(
                 snapshot=self._snapshot(state, now), previous_motion=previous_motion
             )
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener(device_id)
+            except Exception:
+                logger.exception("a sensor listener failed", extra={"device_id": device_id})
+        return recorded
+
+    def add_listener(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener(device_id)`` after each recorded reading. Quick, and must not raise."""
+        with self._lock:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: Callable[[str], None]) -> None:
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
 
     def snapshot(self, device_id: str) -> DeviceSnapshot:
         state = self._require(device_id)

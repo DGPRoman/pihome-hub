@@ -143,6 +143,11 @@ def main() -> None:
             proxy_headers=True,
             forwarded_allow_ips="127.0.0.1",
             access_log=settings.access_log,
+            # An open event stream never finishes on its own, and uvicorn waits for
+            # every connection before running the lifespan's shutdown. Without a
+            # limit, one phone with the app open would hold shutdown until systemd
+            # gives up and kills the process, skipping the relays' shutdown states.
+            timeout_graceful_shutdown=3,
             # Logging is already configured by create_app(); leave it alone.
             log_config=None,
         )

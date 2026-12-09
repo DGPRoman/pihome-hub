@@ -87,8 +87,12 @@ def _state(relay: RelayConfig, *, on: bool, engine: AutomationEngine | None) -> 
 
 
 def _collection(request: Request, service: RelayService) -> RelayCollection:
+    return relay_collection(service, _automation(request))
+
+
+def relay_collection(service: RelayService, engine: AutomationEngine | None) -> RelayCollection:
+    """Every relay as the API represents it. Shared with the event stream."""
     state = service.status()
-    engine = _automation(request)
     return RelayCollection(
         relays=[
             _state(relay, on=state[relay.id], engine=engine)
