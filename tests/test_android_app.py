@@ -19,6 +19,7 @@ from pihome_hub.android import APK_MEDIA_TYPE, AndroidApp, NotAnApkError, check_
 from pihome_hub.app import create_app
 from pihome_hub.relays import RelayService
 from pihome_hub.storage import prepare_database
+from tests.binary_manifest import manifest
 from tests.conftest import build_settings
 
 #: What a browser sends when it is navigating, as opposed to fetching a subresource.
@@ -28,7 +29,7 @@ NAVIGATION = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*
 def make_apk(path: Path, code: bytes = b"dex\n035\0") -> Path:
     """A file shaped like an APK: a zip with a manifest and code. Not a real app."""
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
+        archive.writestr("AndroidManifest.xml", manifest(4000, "0.4.0"))
         archive.writestr("classes.dex", code)
     return path
 
@@ -73,7 +74,12 @@ class TestAnInstalledAppIsOffered:
         response = hub.get("/app/android.json")
 
         assert response.status_code == HTTPStatus.OK
-        assert response.json() == {"sha256": sha256(apk_path), "size": apk_path.stat().st_size}
+        assert response.json() == {
+            "sha256": sha256(apk_path),
+            "size": apk_path.stat().st_size,
+            "version_code": 4000,
+            "version_name": "0.4.0",
+        }
 
     def test_it_downloads_as_an_apk_with_no_credentials(
         self, hub: TestClient, apk_path: Path

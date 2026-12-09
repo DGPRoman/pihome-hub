@@ -1,0 +1,48 @@
+# Fetches the Android app's latest release for the hub to offer, once a day, from
+# pihome-hub-app-update.timer. deploy/install.sh installs both. See "The Android
+# app" in README.md.
+#
+# It runs as the hub's account and writes the APK into the hub's state directory,
+# the same place `pihome-hub-admin app install` puts it. If hub.env sets
+# PIHOME_ANDROID_APP_PATH, set the same value here with Environment=.
+
+[Unit]
+Description=Fetch the latest pihome Android app for the hub to offer
+Documentation=https://github.com/DGPRoman/pihome-hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pihome
+Group=pihome
+ExecStart=/opt/pihome-hub/.venv/bin/pihome-hub-admin app update
+SyslogIdentifier=pihome-hub-app-update
+
+# Shared with pihome-hub.service: the same directory, the same owner. No hub.env:
+# this needs none of the keys, so it is not given them.
+StateDirectory=pihome-hub
+StateDirectoryMode=0700
+
+# -- Sandbox -----------------------------------------------------------------
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+NoNewPrivileges=yes
+UMask=0022
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

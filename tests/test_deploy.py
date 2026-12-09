@@ -137,3 +137,45 @@ class TestInstallerMatchesTheCode:
 
         assert fallback is not None
         assert int(fallback.group(1)) == Settings.model_fields["port"].default
+
+
+def _unit(name: str) -> _UnitParser:
+    parser = _UnitParser(strict=False, interpolation=None)
+    parser.read_string((REPO_ROOT / "deploy" / name).read_text(encoding="utf-8"))
+    return parser
+
+
+@pytest.fixture(scope="module")
+def update() -> dict[str, str]:
+    """The app update unit's ``[Service]`` section."""
+    return dict(_unit("pihome-hub-app-update.service")["Service"])
+
+
+class TestTheAppUpdateUnits:
+    """The daily fetch of the Android app writes where the hub reads, as the hub."""
+
+    def test_it_runs_as_the_hub_and_in_its_state_directory(
+        self, update: dict[str, str], service: dict[str, str]
+    ) -> None:
+        for key in ("User", "Group", "StateDirectory", "StateDirectoryMode"):
+            assert update[key] == service[key], key
+
+    def test_it_runs_the_admin_tool_from_the_hubs_virtualenv(
+        self, update: dict[str, str], service: dict[str, str]
+    ) -> None:
+        venv_bin = service["ExecStart"].rsplit("/", 1)[0]
+        assert update["ExecStart"] == f"{venv_bin}/pihome-hub-admin app update"
+
+    def test_it_is_not_given_the_keys(self, update: dict[str, str]) -> None:
+        assert "EnvironmentFile" not in update
+
+    def test_the_timer_starts_it_daily_and_catches_up(self) -> None:
+        timer = _unit("pihome-hub-app-update.timer")["Timer"]
+        assert timer["OnCalendar"] == "daily"
+        assert timer["Persistent"] == "true"
+
+    def test_the_installer_installs_and_starts_both(self, script: str) -> None:
+        assert "APP_UPDATE_UNITS=(pihome-hub-app-update.service pihome-hub-app-update.timer)" in (
+            script
+        )
+        assert 'systemctl enable --now "$APP_UPDATE_TIMER"' in script

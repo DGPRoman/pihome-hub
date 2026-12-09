@@ -264,9 +264,12 @@ person given an invitation scans its QR code with the phone's camera, which open
 page above; on Android that page hands the invitation to the app, or, when the app is not
 installed yet, offers it for download from this hub. No store and no internet are involved.
 
-The hub offers whichever APK the operator installed, and nothing until one is:
+The hub offers whichever APK the operator installed, and nothing until one is. The
+installer sets up a daily timer that fetches the latest release from GitHub, so after
+the first run a Pi with internet keeps itself current; the rest is by hand:
 
 ```bash
+sudo -u pihome pihome-hub-admin app update                     # the latest release, unless it is already here
 sudo -u pihome pihome-hub-admin app install pihome-0.2.0.apk   # checks it is an APK, prints its SHA-256
 sudo -u pihome pihome-hub-admin app show
 sudo -u pihome pihome-hub-admin app remove                     # the join page stops offering it
@@ -281,6 +284,15 @@ yet. A first install over plain `http://` trusts the home network the way the we
 does; the checksum is there to compare against the release. After that Android itself
 refuses an update signed by anyone else.
 
+**Keeping it current.** `app update` asks GitHub for the latest release, and when that is
+not the version already offered, downloads the APK, checks it against the SHA-256
+published beside it, and installs it as `app install` would. It will not put an older
+version over a newer one. `pihome-hub-app-update.timer` runs it once a day, at a random
+hour, as the hub's account and without the keys in `hub.env`; `journalctl -u
+pihome-hub-app-update` shows what it did. The hub reaches out to GitHub and nothing
+reaches in. The app reads `/app/android.json` when it opens and offers the newer version
+once the hub has one.
+
 ## API
 
 Everything under `/v1` requires an `X-API-Key` header or a session cookie, except the login
@@ -291,7 +303,7 @@ replaying it does not produce the same result twice.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness. Unauthenticated |
-| `GET` | `/app/android.json` | The SHA-256 and size of the Android app this hub offers. Unauthenticated; `404` while it offers none |
+| `GET` | `/app/android.json` | The SHA-256, size and version of the Android app this hub offers, so the app can tell when it is behind. Unauthenticated; `404` while it offers none |
 | `GET` | `/app/pihome.apk` | Download the Android app. Unauthenticated; `404` while it offers none |
 | `POST` | `/v1/session` | Log in — body `{"username": …, "password": …}`, or `{"invitation": …}` with `X-Pihome-CSRF`. Sets the session cookie |
 | `GET` | `/v1/session` | Who the cookie says you are. `401` if it says nothing usable |
@@ -627,6 +639,8 @@ src/pihome_hub/
 ├── __main__.py        entry point the systemd unit runs
 ├── admin.py           pihome-hub-admin — accounts, and the Android app, at a terminal
 ├── android.py         the Android app's APK: checked, installed, described
+├── android_release.py fetching the app's latest release from GitHub
+├── apk_manifest.py    the version an APK declares, from its binary manifest
 ├── app.py             ASGI application factory
 ├── config.py          settings and validation
 ├── security.py        API-key authentication, three scopes
@@ -649,7 +663,7 @@ src/pihome_hub/
 ├── accounts/          users, roles, and scrypt password hashing
 └── storage/           the SQLite file: connection pragmas and schema versioning
 config/                *.example.yaml — copy and edit; the real files are ignored
-deploy/                pihome-hub.service and install.sh — provisioning a Pi
+deploy/                pihome-hub.service, the app update timer and install.sh — provisioning a Pi
 docs/                  architecture.md, devices.md, troubleshooting.md, migration.md
 tests/                 runs without hardware, against the mock backend
 ```
