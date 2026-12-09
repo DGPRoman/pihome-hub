@@ -80,9 +80,12 @@ jobs:
           sudo ln -sf /usr/bin/true /opt/pihome-hub/.venv/bin/pihome-hub
           sudo ln -sf /usr/bin/true /opt/pihome-hub/.venv/bin/pihome-hub-admin
 
+          # The runner's own units warn too (CPUAccounting= removed in newer
+          # systemd), so only what is not about them counts.
           output=$(systemd-analyze verify deploy/pihome-hub.service \
             deploy/pihome-hub-app-update.service deploy/pihome-hub-app-update.timer \
-            deploy/pihome-hub-self-update.service deploy/pihome-hub-self-update.timer 2>&1)
+            deploy/pihome-hub-self-update.service deploy/pihome-hub-self-update.timer 2>&1 |
+            grep -v -E '^/(usr/)?lib/systemd/' || true)
           if [ -n "$output" ]; then
             echo "$output"
             echo "::error file=deploy/pihome-hub.service::systemd-analyze reported a problem"
