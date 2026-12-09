@@ -1,10 +1,12 @@
 [build-system]
-requires = ["hatchling==1.31.0"]
+requires = ["hatchling==1.31.0", "hatch-vcs==0.5.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "pihome-hub"
-version = "0.1.0"
+# From the git tag (hatch-vcs): v1.2.3 checked out installs as 1.2.3, so a
+# release is one tag and nothing in the tree has to be bumped for it.
+dynamic = ["version"]
 description = "Self-hosted HTTP control plane for Raspberry Pi relays, sensors and home automation rules"
 readme = "README.md"
 license = "MIT"
@@ -64,6 +66,11 @@ pihome-hub-admin = "pihome_hub.admin:main"
 [project.urls]
 Homepage = "https://github.com/DGPRoman/pihome-hub"
 Issues = "https://github.com/DGPRoman/pihome-hub/issues"
+
+[tool.hatch.version]
+source = "vcs"
+# Outside a checkout (a source archive), rather than failing to build.
+fallback-version = "0.0.0"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pihome_hub"]
