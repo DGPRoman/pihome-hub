@@ -84,6 +84,16 @@ def resolve_android_app_path() -> Path:
     return Path(override) if override else _default_android_app_path()
 
 
+def _default_sensor_firmware_path() -> Path:
+    return _state_directory() / "sensor-firmware.bin"
+
+
+def resolve_sensor_firmware_path() -> Path:
+    """Where the sensor-node's firmware is kept, for the admin tool, as the APK is."""
+    override = os.environ.get("PIHOME_SENSOR_FIRMWARE_PATH", "")
+    return Path(override) if override else _default_sensor_firmware_path()
+
+
 class Settings(BaseSettings):
     """Runtime configuration for the service."""
 
@@ -158,6 +168,11 @@ class Settings(BaseSettings):
     #: there by ``pihome-hub-admin app install``. Beside the database for the same
     #: reason; nothing is offered while there is no file.
     android_app_path: Path = Field(default_factory=_default_android_app_path)
+
+    #: The sensor-node's firmware image, offered to sensors updating over the air and
+    #: put there by ``pihome-hub-admin firmware install``. Beside the APK, and nothing
+    #: is offered while there is no file.
+    sensor_firmware_path: Path = Field(default_factory=_default_sensor_firmware_path)
 
     #: How long a login lasts, counted from the moment it happened rather than from
     #: the last request. Sliding expiry would mean a database write per authenticated

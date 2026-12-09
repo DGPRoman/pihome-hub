@@ -24,6 +24,7 @@ from pihome_hub.api.v1.devices import announce_router
 from pihome_hub.api.v1.devices import read_router as device_read_router
 from pihome_hub.api.v1.events import router as events_router
 from pihome_hub.api.v1.relays import router as relays_router
+from pihome_hub.api.v1.sensor_firmware import router as sensor_firmware_router
 from pihome_hub.api.v1.sensors import ingest_router, read_router
 from pihome_hub.api.v1.session import router as session_router
 from pihome_hub.api.v1.users import router as users_router
@@ -54,6 +55,7 @@ from pihome_hub.relays import (
 )
 from pihome_hub.relays.factory import create_backend
 from pihome_hub.security import authenticate_any_scope
+from pihome_hub.sensor_firmware import SensorFirmware
 from pihome_hub.sensors import SensorStore, UnknownDeviceError, load_sensors
 from pihome_hub.storage import StorageError
 from pihome_hub.web import check_web_root, mount_web_client
@@ -412,6 +414,7 @@ def create_app(
         lifetime=timedelta(seconds=resolved.session_lifetime_seconds),
     )
     app.state.android_app = AndroidApp(resolved.android_app_path)
+    app.state.sensor_firmware = SensorFirmware(resolved.sensor_firmware_path)
     if relay_service is not None:
         app.state.relays = relay_service
 
@@ -435,6 +438,8 @@ def create_app(
     app.include_router(session_router)
     app.include_router(users_router)
     app.include_router(relays_router)
+    # Before the sensor reads, whose /v1/sensors/{device_id} would match it.
+    app.include_router(sensor_firmware_router)
     app.include_router(read_router)
     app.include_router(events_router)
     app.include_router(ingest_router)

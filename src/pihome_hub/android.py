@@ -9,16 +9,13 @@ third party in between. The file is the release the operator chose to install wi
 
 from __future__ import annotations
 
-import hashlib
-import os
-import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
 from typing import Final
 
 from pihome_hub.apk_manifest import ManifestError, read_version
+from pihome_hub.offered_file import OfferedFile, replace_atomically, sha256_of
 
 #: What Android expects an APK to be served as.
 APK_MEDIA_TYPE: Final = "application/vnd.android.package-archive"
@@ -71,28 +68,14 @@ def install_apk(source: Path, target: Path) -> AppFile:
     runs gets the old file or the new one, never half of one.
     """
     check_apk(source)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(f".{target.name}.partial")
-    try:
-        with source.open("rb") as reading, partial.open("wb") as writing:
-            shutil.copyfileobj(reading, writing)
-            writing.flush()
-            os.fsync(writing.fileno())
-        partial.chmod(0o644)
-        partial.replace(target)
-    finally:
-        partial.unlink(missing_ok=True)
+    replace_atomically(source, target)
     return _describe(target)
 
 
 def _describe(path: Path) -> AppFile:
-    digest = hashlib.sha256()
-    with path.open("rb") as reading:
-        for chunk in iter(lambda: reading.read(1 << 20), b""):
-            digest.update(chunk)
     code, name = _version(path)
     return AppFile(
-        sha256=digest.hexdigest(),
+        sha256=sha256_of(path),
         size=path.stat().st_size,
         version_code=code,
         version_name=name,
@@ -108,28 +91,8 @@ def _version(path: Path) -> tuple[int | None, str | None]:
     return version.code, version.name
 
 
-class AndroidApp:
-    """The APK at ``path``, if there is one, for the routes that offer it.
-
-    Its checksum is worked out once per version of the file, rather than on every
-    request: a small board takes a noticeable moment to hash a few megabytes.
-    """
+class AndroidApp(OfferedFile[AppFile]):
+    """The APK at ``path``, if there is one, for the routes that offer it."""
 
     def __init__(self, path: Path) -> None:
-        self.path = path
-        self._lock = Lock()
-        self._known: tuple[tuple[int, int, int], AppFile] | None = None
-
-    def describe(self) -> AppFile | None:
-        """The file as it is now, or None while the hub has no app to offer."""
-        try:
-            stat = self.path.stat()
-        except FileNotFoundError:
-            return None
-        if not self.path.is_file():
-            return None
-        version = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-        with self._lock:
-            if self._known is None or self._known[0] != version:
-                self._known = (version, _describe(self.path))
-            return self._known[1]
+        super().__init__(path, _describe)

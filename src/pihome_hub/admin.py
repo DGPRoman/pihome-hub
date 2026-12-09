@@ -1,4 +1,4 @@
-"""``pihome-hub-admin`` — the accounts that may log in, and the app phones are offered.
+"""``pihome-hub-admin`` — the accounts that may log in, and the files the hub offers.
 
 A separate command rather than an HTTP route, for the obvious reason: the first
 admin cannot be created through an API that requires an admin. It is also the right
@@ -7,8 +7,9 @@ terminal on the Pi, not something a running service needs to expose.
 
 The ``app`` commands put the Android app's APK where the hub offers it to phones
 joining by invitation, and to the app itself when a newer one is there. ``app
-update`` fetches the latest release; a daily timer runs it. They need no database,
-and so open none.
+update`` fetches the latest release; a daily timer runs it. The ``firmware``
+commands do the same for the sensor-node's firmware, which sensors fetch over the
+air. Neither needs a database, and so neither opens one.
 
 ``hub update`` brings the hub itself to its latest release and rolls back one that
 fails its health check. It runs as root, from its own daily timer, and opens no
@@ -33,10 +34,22 @@ from typing import Final
 from pihome_hub.accounts import AccountError, Role, SessionStore, UserStore, check_username
 from pihome_hub.android import AndroidApp, AppFile, NotAnApkError, install_apk
 from pihome_hub.android_release import REPOSITORY, Outcome, ReleaseError, update
-from pihome_hub.config import resolve_android_app_path, resolve_database_path
+from pihome_hub.config import (
+    resolve_android_app_path,
+    resolve_database_path,
+    resolve_sensor_firmware_path,
+)
 from pihome_hub.self_update import DEFAULT_HEALTH_URL, DEFAULT_ROOT, UpdateError
 from pihome_hub.self_update import Outcome as HubOutcome
 from pihome_hub.self_update import update as update_hub
+from pihome_hub.sensor_firmware import (
+    FirmwareFile,
+    NotFirmwareError,
+    SensorFirmware,
+    install_firmware,
+)
+from pihome_hub.sensor_firmware_release import REPOSITORY as FIRMWARE_REPOSITORY
+from pihome_hub.sensor_firmware_release import update as update_firmware
 from pihome_hub.storage import StorageError, prepare_database
 
 PROGRAM: Final = "pihome-hub-admin"
@@ -58,6 +71,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.run_app(args, target)
         elif args.command == "hub":
             args.run_hub(args)
+        elif args.command == "firmware":
+            image: Path = args.path if args.path is not None else resolve_sensor_firmware_path()
+            args.run_firmware(args, image)
         else:
             path: Path = args.database if args.database is not None else resolve_database_path()
             _refuse_to_write_as_the_wrong_user(path)
@@ -68,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         AccountError,
         StorageError,
         NotAnApkError,
+        NotFirmwareError,
         ReleaseError,
         UpdateError,
         OSError,
@@ -208,6 +225,49 @@ def _app_remove(args: argparse.Namespace, target: Path) -> None:
     _out(f"removed {target}; the join page no longer offers the app")
 
 
+_FIRMWARE_AS_ROOT: Final = "firmware installed there as root is firmware only root can replace"
+
+
+def _firmware_install(args: argparse.Namespace, target: Path) -> None:
+    _refuse_to_write_as_the_wrong_user(target, _FIRMWARE_AS_ROOT)
+    installed = install_firmware(args.file, target)
+    _out(f"installed {_firmware_described(target, installed)}")
+    _out("sensors are offered it the next time they ask")
+
+
+def _firmware_update(args: argparse.Namespace, target: Path) -> None:
+    _refuse_to_write_as_the_wrong_user(target, _FIRMWARE_AS_ROOT)
+    result = update_firmware(target, repository=args.repository)
+    if result.outcome is Outcome.CURRENT:
+        _out(f"{result.release.tag} is the latest firmware release, and already offered")
+        return
+    _out(f"installed {result.release.tag}: {_firmware_described(target, result.file)}")
+
+
+def _firmware_described(target: Path, firmware: FirmwareFile) -> str:
+    return (
+        f"{target} ({firmware.project} {firmware.version}, {firmware.size} bytes), "
+        f"sha256 {firmware.sha256}"
+    )
+
+
+def _firmware_show(args: argparse.Namespace, target: Path) -> None:
+    found = SensorFirmware(target).describe()
+    if found is None:
+        _out(f"no firmware offered at {target}. Fetch it with: {PROGRAM} firmware update")
+        return
+    _out(_firmware_described(target, found))
+
+
+def _firmware_remove(args: argparse.Namespace, target: Path) -> None:
+    _refuse_to_write_as_the_wrong_user(target, _FIRMWARE_AS_ROOT)
+    if not target.exists():
+        _out(f"no firmware at {target}")
+        return
+    target.unlink()
+    _out(f"removed {target}; sensors are no longer offered an update")
+
+
 # -- Plumbing ----------------------------------------------------------------
 
 
@@ -215,8 +275,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
         description=(
-            "Manage the accounts that may log in to this hub, and the Android app it "
-            "offers to phones joining by invitation."
+            "Manage the accounts that may log in to this hub, the Android app it "
+            "offers to phones joining by invitation, and the firmware it offers sensors."
         ),
         epilog=(
             "Passwords are read from the terminal, or from stdin when there is none, "
@@ -320,8 +380,49 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"the hub's /health, if hub.env moves PIHOME_PORT (default: {DEFAULT_HEALTH_URL})",
     )
     hub_update.set_defaults(run_hub=_hub_update)
+    _add_firmware_commands(commands)
 
     return parser
+
+
+def _add_firmware_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    firmware = commands.add_parser(
+        "firmware", help="the sensor-node firmware offered to sensors updating over the air"
+    )
+    firmware.add_argument(
+        "--path",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "where the hub keeps the image. Defaults to PIHOME_SENSOR_FIRMWARE_PATH, or to "
+            "the state directory the systemd unit declares."
+        ),
+    )
+    firmware_commands = firmware.add_subparsers(dest="firmware_command", required=True)
+
+    install = firmware_commands.add_parser(
+        "install", help="offer this image, replacing any before it"
+    )
+    install.add_argument("file", type=Path)
+    install.set_defaults(run_firmware=_firmware_install)
+
+    upgrade = firmware_commands.add_parser(
+        "update", help="fetch the latest firmware release from GitHub, if it is not offered already"
+    )
+    upgrade.add_argument(
+        "--repository",
+        default=FIRMWARE_REPOSITORY,
+        metavar="OWNER/NAME",
+        help=f"where the firmware is released from (default: {FIRMWARE_REPOSITORY})",
+    )
+    upgrade.set_defaults(run_firmware=_firmware_update)
+
+    show = firmware_commands.add_parser("show", help="which image is offered, and its checksum")
+    show.set_defaults(run_firmware=_firmware_show)
+
+    remove = firmware_commands.add_parser("remove", help="stop offering firmware")
+    remove.set_defaults(run_firmware=_firmware_remove)
 
 
 def _read_password() -> str:
