@@ -1,0 +1,14 @@
+# Once a day, at a random time, so a release reaches the hub without anyone
+# copying it there. Persistent: a Pi that was off at the time catches up at boot.
+
+[Unit]
+Description=Fetch the latest pihome Android app daily
+Documentation=https://github.com/DGPRoman/pihome-hub
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

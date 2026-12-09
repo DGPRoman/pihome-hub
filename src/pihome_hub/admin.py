@@ -6,7 +6,9 @@ shape for the job — account management is something an operator does once, at 
 terminal on the Pi, not something a running service needs to expose.
 
 The ``app`` commands put the Android app's APK where the hub offers it to phones
-joining by invitation. They need no database, and so open none.
+joining by invitation, and to the app itself when a newer one is there. ``app
+update`` fetches the latest release; a daily timer runs it. They need no database,
+and so open none.
 
 Nothing here takes a password as an argument. A command line is visible in ``ps``
 to every account on the machine and is written to shell history, and a password
@@ -25,7 +27,8 @@ from pathlib import Path
 from typing import Final
 
 from pihome_hub.accounts import AccountError, Role, SessionStore, UserStore, check_username
-from pihome_hub.android import AndroidApp, NotAnApkError, install_apk
+from pihome_hub.android import AndroidApp, AppFile, NotAnApkError, install_apk
+from pihome_hub.android_release import REPOSITORY, Outcome, ReleaseError, update
 from pihome_hub.config import resolve_android_app_path, resolve_database_path
 from pihome_hub.storage import StorageError, prepare_database
 
@@ -51,7 +54,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             _refuse_to_write_as_the_wrong_user(path)
             prepare_database(path)
             args.run(args, UserStore(path), SessionStore(path))
-    except (AdminError, AccountError, StorageError, NotAnApkError, OSError) as exc:
+    except (
+        AdminError,
+        AccountError,
+        StorageError,
+        NotAnApkError,
+        ReleaseError,
+        OSError,
+    ) as exc:
         sys.stderr.write(f"{PROGRAM}: {exc}\n")
         return EXIT_FAILURE
     except (KeyboardInterrupt, EOFError):
@@ -141,8 +151,22 @@ _APP_AS_ROOT: Final = "an app installed there as root is one only root can repla
 def _app_install(args: argparse.Namespace, target: Path) -> None:
     _refuse_to_write_as_the_wrong_user(target, _APP_AS_ROOT)
     installed = install_apk(args.file, target)
-    _out(f"installed {target} ({installed.size} bytes), sha256 {installed.sha256}")
+    _out(f"installed {_described(target, installed)}")
     _out("phones joining by invitation are offered it from the join page")
+
+
+def _app_update(args: argparse.Namespace, target: Path) -> None:
+    _refuse_to_write_as_the_wrong_user(target, _APP_AS_ROOT)
+    result = update(target, repository=args.repository)
+    if result.outcome is Outcome.CURRENT:
+        _out(f"{result.release.tag} is the latest release, and already offered")
+        return
+    _out(f"installed {result.release.tag}: {_described(target, result.app)}")
+
+
+def _described(target: Path, app: AppFile) -> str:
+    version = f"version {app.version_name}, " if app.version_name else ""
+    return f"{target} ({version}{app.size} bytes), sha256 {app.sha256}"
 
 
 def _app_show(args: argparse.Namespace, target: Path) -> None:
@@ -150,7 +174,7 @@ def _app_show(args: argparse.Namespace, target: Path) -> None:
     if found is None:
         _out(f"no app installed at {target}. Install one with: {PROGRAM} app install <file.apk>")
         return
-    _out(f"{target} ({found.size} bytes), sha256 {found.sha256}")
+    _out(_described(target, found))
 
 
 def _app_remove(args: argparse.Namespace, target: Path) -> None:
@@ -236,6 +260,17 @@ def _build_parser() -> argparse.ArgumentParser:
     install = app_commands.add_parser("install", help="offer this APK, replacing any before it")
     install.add_argument("file", type=Path)
     install.set_defaults(run_app=_app_install)
+
+    upgrade = app_commands.add_parser(
+        "update", help="fetch the app's latest release from GitHub, if it is not offered already"
+    )
+    upgrade.add_argument(
+        "--repository",
+        default=REPOSITORY,
+        metavar="OWNER/NAME",
+        help=f"where the app is released from (default: {REPOSITORY})",
+    )
+    upgrade.set_defaults(run_app=_app_update)
 
     show = app_commands.add_parser("show", help="which APK is offered, and its checksum")
     show.set_defaults(run_app=_app_show)

@@ -18,6 +18,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Final
 
+from pihome_hub.apk_manifest import ManifestError, read_version
+
 #: What Android expects an APK to be served as.
 APK_MEDIA_TYPE: Final = "application/vnd.android.package-archive"
 
@@ -35,6 +37,10 @@ class AppFile:
 
     sha256: str
     size: int
+    #: What the APK's manifest declares, so a phone can tell whether it is newer than
+    #: the app it runs. None when the manifest could not be read.
+    version_code: int | None = None
+    version_name: str | None = None
 
 
 def check_apk(path: Path) -> None:
@@ -84,7 +90,22 @@ def _describe(path: Path) -> AppFile:
     with path.open("rb") as reading:
         for chunk in iter(lambda: reading.read(1 << 20), b""):
             digest.update(chunk)
-    return AppFile(sha256=digest.hexdigest(), size=path.stat().st_size)
+    code, name = _version(path)
+    return AppFile(
+        sha256=digest.hexdigest(),
+        size=path.stat().st_size,
+        version_code=code,
+        version_name=name,
+    )
+
+
+def _version(path: Path) -> tuple[int | None, str | None]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            version = read_version(archive.read("AndroidManifest.xml"))
+    except (zipfile.BadZipFile, KeyError, ManifestError):
+        return None, None
+    return version.code, version.name
 
 
 class AndroidApp:

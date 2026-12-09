@@ -28,6 +28,10 @@ class AndroidAppResponse(BaseModel):
 
     sha256: str = Field(description="SHA-256 of the APK, in hex")
     size: int = Field(description="Size of the APK in bytes")
+    version_code: int | None = Field(
+        description="The APK's versionCode, for a phone to compare with its own; null if unreadable"
+    )
+    version_name: str | None = Field(description="The APK's versionName, such as 0.4.0")
 
 
 def _app(request: Request) -> AndroidApp:
@@ -44,7 +48,12 @@ def describe_android_app(request: Request) -> AndroidAppResponse:
     found = _app(request).describe()
     if found is None:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail=_NONE)
-    return AndroidAppResponse(sha256=found.sha256, size=found.size)
+    return AndroidAppResponse(
+        sha256=found.sha256,
+        size=found.size,
+        version_code=found.version_code,
+        version_name=found.version_name,
+    )
 
 
 @router.get(
