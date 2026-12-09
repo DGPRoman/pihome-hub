@@ -125,6 +125,7 @@ beside the project. [`.env.example`](.env.example) documents each one.
 | `PIHOME_DEVICE_POLL_TIMEOUT_SECONDS` | `5.0` | How long one device has to answer before it is recorded unreachable |
 | `PIHOME_DATABASE_PATH` | `$STATE_DIRECTORY/hub.db` | Accounts. Follows the unit's `StateDirectory=`; falls back to `var/hub.db` off systemd |
 | `PIHOME_ANDROID_APP_PATH` | `$STATE_DIRECTORY/pihome.apk` | The Android app offered to phones joining by invitation — see [The Android app](#the-android-app) |
+| `PIHOME_SENSOR_FIRMWARE_PATH` | `$STATE_DIRECTORY/sensor-firmware.bin` | The firmware offered to sensors updating over the air — see [Sensor firmware](#sensor-firmware) |
 | `PIHOME_SESSION_LIFETIME_SECONDS` | `2592000` | How long a login lasts (30 days) from when it was opened or last renewed — see [Accounts](#accounts) |
 | `PIHOME_SESSION_COOKIE_SECURE` | `false` | `Secure` on the session cookie. Only true behind a TLS proxy — over plain HTTP the browser would never send it |
 | `PIHOME_SESSION_RENEWAL_NETWORKS` | private IPv4 ranges and `fc00::/7` | Where reading a session may renew it, as a JSON list of CIDR blocks, e.g. `["192.168.1.0/24"]`. Loopback and VPN ranges are not in the default; `[]` turns renewal off |
@@ -293,6 +294,32 @@ pihome-hub-app-update` shows what it did. The hub reaches out to GitHub and noth
 reaches in. The app reads `/app/android.json` when it opens and offers the newer version
 once the hub has one.
 
+### Sensor firmware
+
+[`pihome-sensor-node`](https://github.com/DGPRoman/pihome-sensor-node) updates itself over
+the air from the hub. It asks `/v1/sensors/firmware` with the sensor key it already pushes
+readings with, and when the version there is not the one it runs, downloads
+`/v1/sensors/firmware.bin`, checks the SHA-256 and flashes it. The hub offers nothing until
+the operator installs an image, and the same daily timer as the app's keeps it current:
+
+```bash
+sudo -u pihome pihome-hub-admin firmware update                 # the latest release, unless it is already here
+sudo -u pihome pihome-hub-admin firmware install pihome-sensor-node-0.2.0.bin
+sudo -u pihome pihome-hub-admin firmware show
+sudo -u pihome pihome-hub-admin firmware remove                 # sensors stop being offered an update
+```
+
+Only an ESP32 app image whose app description (`esp_app_desc_t`) names
+`pihome-sensor-node` is accepted, and the version offered is the one that description
+carries, not the file name. It is kept at `PIHOME_SENSOR_FIRMWARE_PATH` and replaced in one
+rename, as the APK is. `firmware update` takes the one `pihome-sensor-node-*.bin` asset of
+the latest release, checks it against the `.sha256` beside it, and will not put an older
+`MAJOR.MINOR.PATCH` over a newer one. `pihome-hub-app-update.service` runs `app update` and
+`firmware update` one after the other, and a failure in one does not stop the other; each
+logs its outcome as one line in `journalctl -u pihome-hub-app-update`. Because a failure no
+longer fails the unit, look there rather than at `systemctl --failed`. Since the route is
+`/v1/sensors/firmware`, no sensor may be declared with the id `firmware`.
+
 ## API
 
 Everything under `/v1` requires an `X-API-Key` header or a session cookie, except the login
@@ -324,6 +351,8 @@ replaying it does not produce the same result twice.
 | `GET` | `/v1/sensors` | Every sensor, its latest reading, and whether it is stale |
 | `GET` | `/v1/sensors/{id}` | Read one sensor |
 | `POST` | `/v1/sensors/{id}/readings` | Push a reading — **sensor key**, not the relay key |
+| `GET` | `/v1/sensors/firmware` | The [firmware](#sensor-firmware) offered to sensors: `{"version", "project", "sha256", "size"}` — **sensor key**. `404` while it offers none |
+| `GET` | `/v1/sensors/firmware.bin` | Download that firmware, as `application/octet-stream` — **sensor key**. `404` while it offers none |
 | `GET` | `/v1/events` | [Live changes](#live-changes) to relays and sensors, as server-sent events |
 | `GET` | `/v1/automation/rules` | Every configured rule, including the disabled ones |
 | `GET` | `/v1/devices` | Every declared HTTP device, where it announced itself, and what it last answered |
@@ -686,9 +715,13 @@ is the same trust the manual `git pull` gave GitHub.
 ```
 src/pihome_hub/
 ├── __main__.py        entry point the systemd unit runs
-├── admin.py           pihome-hub-admin — accounts, and the Android app, at a terminal
+├── admin.py           pihome-hub-admin — accounts, the Android app and sensor firmware, at a terminal
 ├── android.py         the Android app's APK: checked, installed, described
 ├── android_release.py fetching the app's latest release from GitHub
+├── sensor_firmware.py the sensor-node's firmware image: checked, installed, described
+├── sensor_firmware_release.py  fetching the firmware's latest release from GitHub
+├── releases.py        what the two release fetches share: lookup, checksum, install
+├── offered_file.py    what the APK and the firmware share: atomic replace, cached checksum
 ├── apk_manifest.py    the version an APK declares, from its binary manifest
 ├── app.py             ASGI application factory
 ├── config.py          settings and validation

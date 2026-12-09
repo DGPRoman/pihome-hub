@@ -11,6 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 _ID_PATTERN: Final = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
+#: Ids a route under ``/v1/sensors`` already answers to: a device by that name could
+#: never be read back.
+_RESERVED_IDS: Final = frozenset({"firmware"})
+
 #: Plausible bounds for a domestic environment sensor. Values outside these are a
 #: broken probe or a wiring fault, and recording them would poison the readings a
 #: human looks at to decide whether the heating is working.
@@ -38,6 +42,9 @@ class SensorDevice(BaseModel):
                 f"id {self.id!r} must be lowercase letters, digits and single hyphens, "
                 "e.g. 'porch-motion'"
             )
+            raise ValueError(msg)
+        if self.id in _RESERVED_IDS:
+            msg = f"id {self.id!r} is reserved: /v1/sensors/{self.id} is another route"
             raise ValueError(msg)
         return self
 

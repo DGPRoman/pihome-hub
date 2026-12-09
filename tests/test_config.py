@@ -7,11 +7,17 @@ default bind address or turns the docs on by default, the suite should object.
 from __future__ import annotations
 
 import ipaddress
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from pihome_hub.config import MIN_API_KEY_LENGTH, resolve_android_app_path, resolve_database_path
+from pihome_hub.config import (
+    MIN_API_KEY_LENGTH,
+    resolve_android_app_path,
+    resolve_database_path,
+    resolve_sensor_firmware_path,
+)
 from tests.conftest import VALID_KEY, build_settings
 
 
@@ -120,6 +126,26 @@ class TestTheAndroidAppPathHasOneAnswer:
 
         assert resolve_android_app_path() == build_settings().android_app_path
         assert build_settings().android_app_path.parent == build_settings().database_path.parent
+
+
+class TestTheSensorFirmwarePathHasOneAnswer:
+    """The same agreement, for where the admin tool installs the firmware the hub serves."""
+
+    def test_it_matches_the_settings_default(self) -> None:
+        assert resolve_sensor_firmware_path() == build_settings().sensor_firmware_path
+
+    def test_it_matches_an_overridden_setting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIHOME_SENSOR_FIRMWARE_PATH", "/srv/somewhere/else/firmware.bin")
+
+        assert resolve_sensor_firmware_path() == build_settings().sensor_firmware_path
+
+    def test_it_sits_beside_the_apk(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("STATE_DIRECTORY", "/var/lib/pihome-hub")
+
+        path = build_settings().sensor_firmware_path
+        assert resolve_sensor_firmware_path() == path
+        assert path == Path("/var/lib/pihome-hub/sensor-firmware.bin")
+        assert path.parent == build_settings().android_app_path.parent
 
 
 class TestSessionRenewalNetworks:

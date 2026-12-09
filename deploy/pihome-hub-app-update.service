@@ -1,13 +1,15 @@
-# Fetches the Android app's latest release for the hub to offer, once a day, from
-# pihome-hub-app-update.timer. deploy/install.sh installs both. See "The Android
-# app" in README.md.
+# Fetches the latest releases of the Android app and of the sensor-node firmware
+# for the hub to offer, once a day, from pihome-hub-app-update.timer.
+# deploy/install.sh installs both. See "The Android app" and "Sensor firmware" in
+# README.md.
 #
-# It runs as the hub's account and writes the APK into the hub's state directory,
-# the same place `pihome-hub-admin app install` puts it. If hub.env sets
-# PIHOME_ANDROID_APP_PATH, set the same value here with Environment=.
+# It runs as the hub's account and writes the APK and the firmware image into the
+# hub's state directory, the same place `pihome-hub-admin app install` and
+# `firmware install` put them. If hub.env sets PIHOME_ANDROID_APP_PATH or
+# PIHOME_SENSOR_FIRMWARE_PATH, set the same value here with Environment=.
 
 [Unit]
-Description=Fetch the latest pihome Android app for the hub to offer
+Description=Fetch the latest pihome Android app and sensor firmware for the hub to offer
 Documentation=https://github.com/DGPRoman/pihome-hub
 After=network-online.target
 Wants=network-online.target
@@ -16,7 +18,11 @@ Wants=network-online.target
 Type=oneshot
 User=pihome
 Group=pihome
-ExecStart=/opt/pihome-hub/.venv/bin/pihome-hub-admin app update
+# Each runs whether the other failed or not: "-" keeps a failure from stopping the
+# next command and from failing the unit. Each still exits 1 with its reason on one
+# line, which is in the journal under this identifier.
+ExecStart=-/opt/pihome-hub/.venv/bin/pihome-hub-admin app update
+ExecStart=-/opt/pihome-hub/.venv/bin/pihome-hub-admin firmware update
 SyslogIdentifier=pihome-hub-app-update
 
 # Shared with pihome-hub.service: the same directory, the same owner. No hub.env:

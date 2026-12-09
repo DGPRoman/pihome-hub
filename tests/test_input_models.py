@@ -30,6 +30,7 @@ _OUTPUT_ONLY: Final = {
     "RelayCollection",
     "RelayState",
     "SensorCollection",
+    "SensorFirmwareResponse",
     "SessionResponse",
     "UserCollection",
     "UserResponse",

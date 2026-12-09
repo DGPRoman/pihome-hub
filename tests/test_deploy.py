@@ -147,6 +147,12 @@ def _unit(name: str) -> _UnitParser:
     return parser
 
 
+def _exec_starts(name: str) -> list[str]:
+    """Every ``ExecStart=``, in order: configparser keeps only the last of a repeated key."""
+    text = (REPO_ROOT / "deploy" / name).read_text(encoding="utf-8")
+    return re.findall(r"^ExecStart=(.+)$", text, flags=re.MULTILINE)
+
+
 @pytest.fixture(scope="module")
 def update() -> dict[str, str]:
     """The app update unit's ``[Service]`` section."""
@@ -154,7 +160,7 @@ def update() -> dict[str, str]:
 
 
 class TestTheAppUpdateUnits:
-    """The daily fetch of the Android app writes where the hub reads, as the hub."""
+    """The daily fetch of the app and the firmware writes where the hub reads, as the hub."""
 
     def test_it_runs_as_the_hub_and_in_its_state_directory(
         self, update: dict[str, str], service: dict[str, str]
@@ -162,11 +168,15 @@ class TestTheAppUpdateUnits:
         for key in ("User", "Group", "StateDirectory", "StateDirectoryMode"):
             assert update[key] == service[key], key
 
-    def test_it_runs_the_admin_tool_from_the_hubs_virtualenv(
-        self, update: dict[str, str], service: dict[str, str]
+    def test_it_updates_the_app_and_the_firmware_from_the_hubs_virtualenv(
+        self, service: dict[str, str]
     ) -> None:
+        """Each prefixed with "-", so one failing neither stops the other nor fails both."""
         venv_bin = service["ExecStart"].rsplit("/", 1)[0]
-        assert update["ExecStart"] == f"{venv_bin}/pihome-hub-admin app update"
+        assert _exec_starts("pihome-hub-app-update.service") == [
+            f"-{venv_bin}/pihome-hub-admin app update",
+            f"-{venv_bin}/pihome-hub-admin firmware update",
+        ]
 
     def test_it_is_not_given_the_keys(self, update: dict[str, str]) -> None:
         assert "EnvironmentFile" not in update

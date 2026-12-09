@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from pihome_hub.sensors import SensorReading
+from pihome_hub.sensors import SensorDevice, SensorReading
 
 
 class TestReadingValidation:
@@ -48,3 +48,13 @@ class TestReadingValidation:
 
     def test_has_climate_is_false_for_motion_only(self) -> None:
         assert SensorReading(motion=True).has_climate is False
+
+
+class TestDeviceIds:
+    def test_an_id_a_route_already_answers_to_is_refused(self) -> None:
+        """/v1/sensors/firmware is the firmware, so a device by that name could not be read."""
+        with pytest.raises(ValidationError, match="reserved"):
+            SensorDevice(id="firmware", label="Firmware")
+
+    def test_an_id_that_merely_contains_it_is_fine(self) -> None:
+        assert SensorDevice(id="firmware-lab", label="Lab").id == "firmware-lab"
