@@ -700,7 +700,15 @@ by its hash, the fetch runs with `transfer.fsckObjects`, a tag that moves after 
 fetched is refused rather than followed, and a tag that is not on `main` is never a
 release. A checksum served from the same GitHub release, over the same connection, would
 add nothing to that. [`release.yml`](.github/workflows/release.yml) checks a pushed tag
-matches `pyproject.toml`'s version and is on `main`, and publishes the release notes.
+is on `main` and builds as its own version, and publishes the release notes.
+
+**Releasing is merging.** The version comes from the tag (hatch-vcs), so nothing in the
+tree is bumped for a release. On every push to `main`,
+[`auto-release.yml`](.github/workflows/auto-release.yml) reads the commits since the last
+tag ([`next-version.sh`](.github/scripts/next-version.sh)): a breaking change raises the
+major version, `feat` the minor, `fix` or `perf` the patch. It then tags that version and
+starts `release.yml` on it. Docs, CI, refactors and dependency bumps wait for the next
+release that has one of those. To release anyway, push a `vX.Y.Z` tag by hand.
 
 **Root, with the rest taken away.** `/opt/pihome-hub` belongs to root so that a hub
 compromised as `pihome` cannot rewrite its own code, which leaves root to update it, and

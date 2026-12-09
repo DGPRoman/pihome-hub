@@ -1,0 +1,60 @@
+name: Auto release
+
+# Every push to main that carries a feat, fix, perf or breaking change tags the
+# next version and starts the release workflow on that tag, so merging is all a
+# release takes. Every Pi's pihome-hub-self-update.timer installs it within a day.
+#
+# A tag pushed with this workflow's token starts no workflow of its own, which
+# is why the release is started by dispatch: that is the one event the token
+# may start, and on the tag's ref it runs exactly as a hand-pushed tag would.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Two merges in quick succession must not both pick the same next version.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the next version
+    runs-on: ubuntu-latest
+    permissions:
+      # To push the tag.
+      contents: write
+      # To start the release workflow on it.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        id: next
+        run: |
+          # A newer main may already have been released by a later run.
+          if git describe --tags --exact-match --match 'v[0-9]*' "$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "$GITHUB_SHA is already released"
+            exit 0
+          fi
+          tag="$(.github/scripts/next-version.sh)"
+          if [ -z "$tag" ]; then
+            echo "no feat, fix, perf or breaking change since the last release"
+          else
+            echo "next release: $tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and release
+        if: steps.next.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+          gh workflow run release.yml --ref "$TAG"
