@@ -1,0 +1,66 @@
+# Brings the hub to its latest release, once a day, from pihome-hub-self-update.timer.
+# deploy/install.sh installs both. See "Updates" in README.md. By hand:
+#
+#   sudo systemctl start pihome-hub-self-update.service
+#   journalctl -u pihome-hub-self-update
+#
+# A release is a vX.Y.Z tag on main. This fetches it into the checkout, reinstalls
+# the virtualenv from the lockfile, restarts pihome-hub.service and waits for
+# /health. A release that does not come up healthy is rolled back: the previous
+# commit, the previous virtualenv, another restart. If hub.env moves PIHOME_PORT,
+# add --health-url http://127.0.0.1:PORT/health to ExecStart in a drop-in.
+
+[Unit]
+Description=Update pihome-hub to its latest release, rolling back one that fails
+Documentation=https://github.com/DGPRoman/pihome-hub
+After=network-online.target pihome-hub.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root, and only for what root is needed for here: /opt/pihome-hub is root's, so a
+# hub compromised as pihome cannot rewrite its own code, and restarting a unit is
+# root's to do. Everything else below takes the rest of root away.
+ExecStart=/opt/pihome-hub/.venv/bin/pihome-hub-admin hub update
+SyslogIdentifier=pihome-hub-self-update
+# pip may build a dependency from source on a Pi; give it time.
+TimeoutStartSec=30min
+
+# No hub.env and no state directory: an update needs neither the keys nor the
+# accounts, so neither is even visible to it.
+InaccessiblePaths=-/etc/pihome-hub -/var/lib/pihome-hub
+# git and pip want a home and a cache; /root is hidden by ProtectHome.
+CacheDirectory=pihome-hub-self-update
+CacheDirectoryMode=0700
+Environment=HOME=%C/pihome-hub-self-update PIP_CACHE_DIR=%C/pihome-hub-self-update/pip
+Environment=PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1
+
+# -- Sandbox -----------------------------------------------------------------
+# Read-only everywhere but the checkout. The virtualenv must stay readable by
+# pihome, hence the umask.
+ProtectSystem=strict
+ReadWritePaths=/opt/pihome-hub
+UMask=0022
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+NoNewPrivileges=yes
+# No capabilities at all. Every file it writes is root's and owner-writable, so no
+# DAC override is needed, and systemctl reaches systemd over its private socket,
+# which trusts uid 0 without CAP_SYS_ADMIN.
+CapabilityBoundingSet=
+# AF_UNIX for systemd, AF_INET/6 for GitHub, PyPI and /health.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

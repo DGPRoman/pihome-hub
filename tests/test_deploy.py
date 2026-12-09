@@ -14,11 +14,13 @@ import re
 import tomllib
 from configparser import ConfigParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
 from pihome_hub.__main__ import EXIT_CONFIGURATION_ERROR
 from pihome_hub.config import Settings
+from pihome_hub.self_update import DEFAULT_HEALTH_URL, DEFAULT_ROOT, UNIT
 from tests.conftest import build_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -179,3 +181,70 @@ class TestTheAppUpdateUnits:
             script
         )
         assert 'systemctl enable --now "$APP_UPDATE_TIMER"' in script
+
+
+@pytest.fixture(scope="module")
+def self_update() -> dict[str, str]:
+    """The hub's own update unit's ``[Service]`` section."""
+    return dict(_unit("pihome-hub-self-update.service")["Service"])
+
+
+class TestTheSelfUpdateUnits:
+    """The daily update of the hub: root for /opt and the restart, and nothing else."""
+
+    def test_it_runs_as_root_to_write_the_checkout_the_hub_cannot(
+        self, self_update: dict[str, str]
+    ) -> None:
+        assert "User" not in self_update
+
+    def test_it_runs_the_admin_tool_from_the_hubs_virtualenv(
+        self, self_update: dict[str, str], service: dict[str, str]
+    ) -> None:
+        venv_bin = service["ExecStart"].rsplit("/", 1)[0]
+        assert self_update["ExecStart"] == f"{venv_bin}/pihome-hub-admin hub update"
+
+    def test_it_updates_the_checkout_the_hub_runs_from(
+        self, self_update: dict[str, str], service: dict[str, str]
+    ) -> None:
+        assert Path(service["WorkingDirectory"]) == DEFAULT_ROOT
+        assert self_update["ReadWritePaths"] == service["WorkingDirectory"]
+        assert self_update["ProtectSystem"] == "strict"
+
+    def test_it_restarts_the_hubs_unit(self) -> None:
+        assert UNIT_PATH.name == UNIT
+
+    def test_it_probes_the_hubs_default_port(self) -> None:
+        port = urlsplit(DEFAULT_HEALTH_URL).port
+        assert port == Settings.model_fields["port"].default
+
+    def test_it_can_see_neither_the_keys_nor_the_accounts(
+        self, self_update: dict[str, str], service: dict[str, str]
+    ) -> None:
+        assert "EnvironmentFile" not in self_update
+        hidden = {path.lstrip("-") for path in self_update["InaccessiblePaths"].split()}
+        assert str(Path(service["EnvironmentFile"]).parent) in hidden
+        assert f"/var/lib/{service['StateDirectory']}" in hidden
+
+    def test_it_keeps_no_capabilities(self, self_update: dict[str, str]) -> None:
+        assert self_update["CapabilityBoundingSet"] == ""
+        assert self_update["NoNewPrivileges"] == "yes"
+
+    def test_what_it_installs_stays_readable_by_the_hub(self, self_update: dict[str, str]) -> None:
+        assert self_update["UMask"] == "0022"
+
+    def test_the_timer_runs_it_daily_and_catches_up(self) -> None:
+        timer = _unit("pihome-hub-self-update.timer")["Timer"]
+        assert timer["OnCalendar"].startswith("*-*-* ")
+        assert timer["Persistent"] == "true"
+
+    def test_the_installer_installs_and_starts_both(self, script: str) -> None:
+        assert (
+            "SELF_UPDATE_UNITS=(pihome-hub-self-update.service pihome-hub-self-update.timer)"
+            in script
+        )
+        assert '"${SELF_UPDATE_UNITS[@]}"' in script
+        assert 'systemctl enable --now "$SELF_UPDATE_TIMER"' in script
+
+    def test_ci_verifies_both(self) -> None:
+        ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        assert "deploy/pihome-hub-self-update.service deploy/pihome-hub-self-update.timer" in ci
