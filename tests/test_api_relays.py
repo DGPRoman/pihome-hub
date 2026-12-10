@@ -48,6 +48,7 @@ class TestListRelays:
                     "on": False,
                     "automatic": True,
                     "hold_expires_at": None,
+                    "timer_ends_at": None,
                 },
                 {
                     "id": "gate-light",
@@ -55,6 +56,7 @@ class TestListRelays:
                     "on": False,
                     "automatic": True,
                     "hold_expires_at": None,
+                    "timer_ends_at": None,
                 },
             ]
         }
@@ -73,6 +75,7 @@ class TestReadOneRelay:
             "on": False,
             "automatic": True,
             "hold_expires_at": None,
+            "timer_ends_at": None,
         }
 
     def test_unknown_relay_is_a_404(self, api: TestClient) -> None:
