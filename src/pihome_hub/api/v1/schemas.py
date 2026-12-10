@@ -39,6 +39,13 @@ class RelayState(BaseModel):
             "always null in the response to one."
         ),
     )
+    timer_ends_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When a timer a person set will switch this relay off, or null when none "
+            "is running. Set with `for_seconds` on `PUT /v1/relays/{relay_id}`."
+        ),
+    )
 
 
 class RelayStateRequest(BaseModel):
@@ -52,6 +59,28 @@ class RelayStateRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     on: bool = Field(description="True to energise, false to de-energise")
+
+
+#: The longest a relay may be switched on for with ``for_seconds``: a day.
+MAX_TIMER_SECONDS = 86_400
+
+
+class RelaySetRequest(RelayStateRequest):
+    """Desired state for one relay, optionally on a timer."""
+
+    for_seconds: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_TIMER_SECONDS,
+        description="With `on: true`, switch the relay off again after this many seconds",
+    )
+
+    @model_validator(mode="after")
+    def _timer_needs_on(self) -> RelaySetRequest:
+        if self.for_seconds is not None and not self.on:
+            msg = "for_seconds is only allowed with on: true"
+            raise ValueError(msg)
+        return self
 
 
 class RelayAutomaticRequest(BaseModel):

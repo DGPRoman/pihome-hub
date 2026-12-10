@@ -17,10 +17,11 @@ from fastapi import APIRouter, Request
 from pihome_hub.api.v1.schemas import (
     RelayAutomaticRequest,
     RelayCollection,
+    RelaySetRequest,
     RelayState,
     RelayStateRequest,
 )
-from pihome_hub.automation import AutomationEngine, AutomationUnavailableError
+from pihome_hub.automation import AutomationEngine, AutomationUnavailableError, RelayTimers
 from pihome_hub.relays import RelayConfig, RelayService
 from pihome_hub.security import OperatorRequired, ViewerRequired
 
@@ -50,6 +51,11 @@ def _automation(request: Request) -> AutomationEngine | None:
     return engine
 
 
+def _timers(request: Request) -> RelayTimers | None:
+    timers: RelayTimers | None = getattr(request.app.state, "timers", None)
+    return timers
+
+
 def _release_holds(request: Request, *relay_ids: str) -> None:
     """Drop any automation revert aimed at these relays.
 
@@ -63,6 +69,10 @@ def _release_holds(request: Request, *relay_ids: str) -> None:
     hardware then cooperates, and doing it first leaves no window in which an
     expiring hold could act on a relay the operator has already claimed.
     """
+    timers = _timers(request)
+    if timers is not None:
+        for relay_id in relay_ids:
+            timers.cancel(relay_id)
     engine = _automation(request)
     if engine is None:
         return
@@ -74,7 +84,13 @@ def _release_holds(request: Request, *relay_ids: str) -> None:
             )
 
 
-def _state(relay: RelayConfig, *, on: bool, engine: AutomationEngine | None) -> RelayState:
+def _state(
+    relay: RelayConfig,
+    *,
+    on: bool,
+    engine: AutomationEngine | None,
+    timers: RelayTimers | None,
+) -> RelayState:
     return RelayState(
         id=relay.id,
         label=relay.label,
@@ -83,19 +99,22 @@ def _state(relay: RelayConfig, *, on: bool, engine: AutomationEngine | None) -> 
         # default the field states. It is absent only while the service shuts down.
         automatic=True if engine is None else engine.automatic(relay.id),
         hold_expires_at=None if engine is None else engine.hold_expiry(relay.id),
+        timer_ends_at=None if timers is None else timers.ends_at(relay.id),
     )
 
 
 def _collection(request: Request, service: RelayService) -> RelayCollection:
-    return relay_collection(service, _automation(request))
+    return relay_collection(service, _automation(request), _timers(request))
 
 
-def relay_collection(service: RelayService, engine: AutomationEngine | None) -> RelayCollection:
+def relay_collection(
+    service: RelayService, engine: AutomationEngine | None, timers: RelayTimers | None = None
+) -> RelayCollection:
     """Every relay as the API represents it. Shared with the event stream."""
     state = service.status()
     return RelayCollection(
         relays=[
-            _state(relay, on=state[relay.id], engine=engine)
+            _state(relay, on=state[relay.id], engine=engine, timers=timers)
             for relay in service.configured.values()
         ]
     )
@@ -103,7 +122,12 @@ def relay_collection(service: RelayService, engine: AutomationEngine | None) -> 
 
 def _one(request: Request, service: RelayService, relay_id: str) -> RelayState:
     relay = service.config_for(relay_id)
-    return _state(relay, on=service.state_of(relay.id), engine=_automation(request))
+    return _state(
+        relay,
+        on=service.state_of(relay.id),
+        engine=_automation(request),
+        timers=_timers(request),
+    )
 
 
 @router.get("", summary="List every relay and its state")
@@ -155,17 +179,25 @@ def get_relay(request: Request, relay_id: str) -> RelayState:
     dependencies=[OperatorRequired],
     responses={404: {"description": "No relay with that id is configured"}},
 )
-def set_relay(request: Request, relay_id: str, desired: RelayStateRequest) -> RelayState:
+def set_relay(request: Request, relay_id: str, desired: RelaySetRequest) -> RelayState:
     service = _service(request)
     # 404 first: releasing a hold on an id nobody configured would be a no-op, but
     # doing it before the id is checked reads as though unknown ids were expected.
     service.config_for(relay_id)
     _release_holds(request, relay_id)
-    if desired.on:
+    if desired.for_seconds is not None:
+        timers = _timers(request)
+        if timers is None:
+            raise AutomationUnavailableError
+        timers.turn_on_for(relay_id, desired.for_seconds)
+    elif desired.on:
         service.turn_on(relay_id)
     else:
         service.turn_off(relay_id)
-    logger.info("relay set", extra={"relay_id": relay_id, "on": desired.on})
+    logger.info(
+        "relay set",
+        extra={"relay_id": relay_id, "on": desired.on, "for_seconds": desired.for_seconds},
+    )
     return _one(request, service, relay_id)
 
 

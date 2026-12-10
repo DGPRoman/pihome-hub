@@ -486,6 +486,11 @@ while someone is still there, but it does not re-issue the command — and a wri
 `hold_expires_at`, so a client can show that a state has a timer running against it
 instead of presenting it as settled.
 
+A person can switch a relay on for a while: `{"on": true, "for_seconds": 600}` on
+`PUT /v1/relays/{id}` switches it on and off again ten minutes later. The relay reports
+`timer_ends_at` meanwhile. The timer ignores automation, ends if the relay goes off any
+other way, and any later write to the relay calls it off. It does not survive a restart.
+
 Somebody standing in the yard for a long while can tell the house to leave one light
 alone, rather than have it switched on every time they move. That is turning the relay's
 automation off, and every relay reports whether it is on in `automatic` — `true` unless a

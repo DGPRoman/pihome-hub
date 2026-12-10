@@ -67,7 +67,12 @@ def _frame(event: str, body: BaseModel) -> str:
 
 def _render(app_state: Any, topic: str) -> str | None:  # noqa: ANN401 - Starlette's State
     if topic == RELAYS_TOPIC:
-        return _frame("relays", relay_collection(app_state.relays, app_state.automation))
+        return _frame(
+            "relays",
+            relay_collection(
+                app_state.relays, app_state.automation, getattr(app_state, "timers", None)
+            ),
+        )
     if topic.startswith(SENSOR_TOPIC_PREFIX):
         store: SensorStore = app_state.sensors
         try:

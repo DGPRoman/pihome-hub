@@ -32,6 +32,7 @@ from pihome_hub.automation import (
     AutomationEngine,
     AutomationError,
     RelayAutomationStore,
+    RelayTimers,
     SunClock,
     load_automation,
 )
@@ -182,7 +183,11 @@ def _restore_automatic(engine: AutomationEngine) -> None:
 
 
 def _start_live(
-    app: FastAPI, service: RelayService, engine: AutomationEngine, sensors: SensorStore
+    app: FastAPI,
+    service: RelayService,
+    engine: AutomationEngine,
+    timers: RelayTimers,
+    sensors: SensorStore,
 ) -> Callable[[], None]:
     """Start telling open clients about changes. Returns what stops it.
 
@@ -203,12 +208,14 @@ def _start_live(
 
     service.add_listener(relays_changed)
     engine.add_listener(relays_changed)
+    timers.add_listener(relays_changed)
     sensors.add_listener(sensor_reported)
 
     def stop() -> None:
         live.close()
         service.remove_listener(relays_changed)
         engine.remove_listener(relays_changed)
+        timers.remove_listener(relays_changed)
         sensors.remove_listener(sensor_reported)
 
     return stop
@@ -244,7 +251,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # told the house to leave alone.
     _restore_automatic(engine)
 
-    stop_live = _start_live(app, service, engine, sensors)
+    timers = RelayTimers(service)
+    timers.start()
+    app.state.timers = timers
+
+    stop_live = _start_live(app, service, engine, timers, sensors)
 
     if getattr(app.state, "devices", None) is None:
         app.state.devices = build_device_registry(settings)
@@ -300,6 +311,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await poller.aclose()
         # Cancel pending holds next: a revert firing against a closed relay service
         # would be a confusing traceback on the way out.
+        await timers.aclose()
+        app.state.timers = None
         await engine.aclose()
         app.state.automation = None
         if owned:

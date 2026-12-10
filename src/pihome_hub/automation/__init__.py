@@ -18,6 +18,7 @@ from pihome_hub.automation.models import (
 )
 from pihome_hub.automation.store import RelayAutomationStore
 from pihome_hub.automation.sun import DarknessOracle, SunClock
+from pihome_hub.automation.timers import RelayTimers
 
 __all__ = [
     "Action",
@@ -30,6 +31,7 @@ __all__ = [
     "DarknessOracle",
     "Location",
     "RelayAutomationStore",
+    "RelayTimers",
     "SunClock",
     "Trigger",
     "load_automation",
