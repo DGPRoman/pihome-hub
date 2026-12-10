@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from pihome_hub.api.v1.schemas import (
     RelayAutomaticRequest,
     RelayCollection,
+    RelayLimitRequest,
     RelaySetRequest,
     RelayState,
     RelayStateRequest,
@@ -100,6 +101,8 @@ def _state(
         automatic=True if engine is None else engine.automatic(relay.id),
         hold_expires_at=None if engine is None else engine.hold_expiry(relay.id),
         timer_ends_at=None if timers is None else timers.ends_at(relay.id),
+        max_on_seconds=None if timers is None else timers.limit(relay.id),
+        limit_ends_at=None if timers is None else timers.limit_ends_at(relay.id),
     )
 
 
@@ -241,5 +244,28 @@ def set_relay_automatic(
     engine.set_automatic(relay_id, automatic=desired.automatic)
     logger.info(
         "relay automation set", extra={"relay_id": relay_id, "automatic": desired.automatic}
+    )
+    return _one(request, service, relay_id)
+
+
+@router.put(
+    "/{relay_id}/limit",
+    summary="Set the longest one relay may stay on",
+    description=(
+        "From then on the hub switches the relay off once it has been on this long, "
+        "whoever switched it on. A relay already on counts from now. Stored; null removes it."
+    ),
+    dependencies=[OperatorRequired],
+    responses={404: {"description": "No relay with that id is configured"}},
+)
+def set_relay_limit(request: Request, relay_id: str, desired: RelayLimitRequest) -> RelayState:
+    service = _service(request)
+    service.config_for(relay_id)
+    timers = _timers(request)
+    if timers is None:
+        raise AutomationUnavailableError
+    timers.set_limit(relay_id, desired.max_on_seconds)
+    logger.info(
+        "relay limit set", extra={"relay_id": relay_id, "max_on_seconds": desired.max_on_seconds}
     )
     return _one(request, service, relay_id)

@@ -46,6 +46,14 @@ class RelayState(BaseModel):
             "is running. Set with `for_seconds` on `PUT /v1/relays/{relay_id}`."
         ),
     )
+    max_on_seconds: int | None = Field(
+        default=None,
+        description="The longest this relay may stay on, in seconds, or null for no limit",
+    )
+    limit_ends_at: datetime | None = Field(
+        default=None,
+        description="When `max_on_seconds` will switch this relay off, or null if it will not",
+    )
 
 
 class RelayStateRequest(BaseModel):
@@ -81,6 +89,24 @@ class RelaySetRequest(RelayStateRequest):
             msg = "for_seconds is only allowed with on: true"
             raise ValueError(msg)
         return self
+
+
+#: Limits run from a minute to a day.
+MIN_LIMIT_SECONDS = 60
+MAX_LIMIT_SECONDS = 86_400
+
+
+class RelayLimitRequest(BaseModel):
+    """The longest a relay may stay on, at ``PUT /v1/relays/{relay_id}/limit``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    # Required, so a misspelt key is refused rather than read as "no limit".
+    max_on_seconds: int | None = Field(
+        ge=MIN_LIMIT_SECONDS,
+        le=MAX_LIMIT_SECONDS,
+        description="Seconds, or null to remove the limit",
+    )
 
 
 class RelayAutomaticRequest(BaseModel):

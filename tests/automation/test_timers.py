@@ -1,15 +1,17 @@
-"""RelayTimers: a person's "on for N minutes"."""
+"""RelayTimers: a timer set by hand, and a limit on how long a relay stays on."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
-from pihome_hub.automation import RelayTimers
+from pihome_hub.automation import RelayAutomationStore, RelayTimers
 from pihome_hub.relays import RelayService, UnknownRelayError
+from pihome_hub.storage import prepare_database
 from tests.conftest import build_relay_service
 
 START = datetime(2026, 12, 10, 20, 0, tzinfo=UTC)
@@ -125,3 +127,103 @@ async def test_the_running_task_switches_off(relays: RelayService) -> None:
         assert relays.state_of("porch-light") is False
     finally:
         await timers.aclose()
+
+
+@pytest.mark.anyio
+class TestLimit:
+    async def test_switches_off_after_the_limit(
+        self, timers: RelayTimers, relays: RelayService, clock: Clock
+    ) -> None:
+        timers.set_limit("porch-light", 3600)
+        relays.turn_on("porch-light")
+        assert timers.limit_ends_at("porch-light") == START + timedelta(hours=1)
+
+        clock.advance(3599)
+        assert await timers.expire() == []
+        clock.advance(1)
+        assert await timers.expire() == ["porch-light"]
+        assert relays.state_of("porch-light") is False
+        assert timers.limit_ends_at("porch-light") is None
+
+    async def test_counts_again_from_each_switch_on(
+        self, timers: RelayTimers, relays: RelayService, clock: Clock
+    ) -> None:
+        timers.set_limit("porch-light", 3600)
+        relays.turn_on("porch-light")
+        clock.advance(1800)
+        relays.turn_off("porch-light")
+        relays.turn_on("porch-light")
+        clock.advance(1800)
+
+        assert await timers.expire() == []
+
+    async def test_a_relay_already_on_counts_from_now(
+        self, timers: RelayTimers, relays: RelayService, clock: Clock
+    ) -> None:
+        relays.turn_on("porch-light")
+        clock.advance(7200)
+
+        timers.set_limit("porch-light", 3600)
+
+        assert await timers.expire() == []
+        assert timers.limit_ends_at("porch-light") == clock.now + timedelta(hours=1)
+
+    async def test_a_shorter_timer_wins(
+        self, timers: RelayTimers, relays: RelayService, clock: Clock
+    ) -> None:
+        timers.set_limit("porch-light", 3600)
+        timers.turn_on_for("porch-light", 600)
+        clock.advance(600)
+
+        assert await timers.expire() == ["porch-light"]
+
+    async def test_the_limit_cuts_a_longer_timer_short(
+        self, timers: RelayTimers, relays: RelayService, clock: Clock
+    ) -> None:
+        timers.set_limit("porch-light", 600)
+        timers.turn_on_for("porch-light", 3600)
+        clock.advance(600)
+
+        assert await timers.expire() == ["porch-light"]
+        assert timers.ends_at("porch-light") is None
+
+    async def test_clearing_it_leaves_the_relay_on(
+        self, timers: RelayTimers, relays: RelayService, clock: Clock
+    ) -> None:
+        timers.set_limit("porch-light", 600)
+        relays.turn_on("porch-light")
+        timers.set_limit("porch-light", None)
+        clock.advance(600)
+
+        assert await timers.expire() == []
+        assert timers.limit("porch-light") is None
+
+    async def test_a_relay_on_at_start_counts_from_start(
+        self, relays: RelayService, clock: Clock
+    ) -> None:
+        relays.turn_on("porch-light")
+        timers = RelayTimers(relays, clock=clock, tick_seconds=3600)
+        timers.set_limit("porch-light", 600)
+        timers.start()
+        try:
+            clock.advance(600)
+            assert await timers.expire() == ["porch-light"]
+        finally:
+            await timers.aclose()
+
+    async def test_is_kept_in_the_store(
+        self, relays: RelayService, clock: Clock, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "hub.db"
+        prepare_database(path)
+        RelayTimers(relays, store=RelayAutomationStore(path)).set_limit("porch-light", 7200)
+
+        timers = RelayTimers(relays, store=RelayAutomationStore(path))
+        timers.restore_limits()
+
+        assert timers.limit("porch-light") == 7200
+        assert timers.limit("gate-light") is None
+
+    async def test_an_unknown_relay_raises(self, timers: RelayTimers) -> None:
+        with pytest.raises(UnknownRelayError):
+            timers.set_limit("attic", 600)
