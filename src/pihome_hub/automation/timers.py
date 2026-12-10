@@ -1,10 +1,13 @@
-"""Switch-off deadlines a person sets: "on for ten minutes".
+"""Switch-off deadlines a person sets.
 
-Unlike a rule's hold, a timer answers to nobody's trigger and ignores whether the
-relay's automation is on. It ends early when the relay goes off by any hand, and a
-later write through the API calls it off.
+Two kinds. A timer is "on for ten minutes": set with one write, called off by the
+next. A limit is "never on longer than two hours": kept per relay, stored, and
+counted from each time the relay goes on, whoever switched it.
 
-One task checks every deadline each tick, rather than a task per timer. The
+Neither answers to a rule's trigger or to whether the relay's automation is on.
+Both end when the relay goes off by any hand.
+
+One task checks every deadline each tick, rather than a task per deadline. The
 deadlines are plain values under a lock, so any thread can set or drop one.
 """
 
@@ -19,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 
 import anyio.to_thread
 
+from pihome_hub.automation.store import RelayAutomationStore
 from pihome_hub.relays import RelayService
 
 logger = logging.getLogger(__name__)
@@ -29,30 +33,47 @@ def _utc_now() -> datetime:
 
 
 class RelayTimers:
-    """Switches relays off when a person's timer runs out."""
+    """Switches relays off when a timer or a limit runs out."""
 
     def __init__(
         self,
         relays: RelayService,
         *,
+        store: RelayAutomationStore | None = None,
         clock: Callable[[], datetime] = _utc_now,
         tick_seconds: float = 1.0,
     ) -> None:
         self._relays = relays
+        #: Where limits are kept. Without one they last as long as this object.
+        self._store = store
         self._clock = clock
         self._tick = tick_seconds
-        #: Guards ``_ends`` and ``_listeners``.
+        #: Guards every dict below and ``_listeners``.
         self._lock = threading.Lock()
-        #: Held across a deadline check and the write it leads to, so a timer set
-        #: in between is never switched off by the one it replaced.
+        #: Held across a deadline check and the write it leads to, so a deadline
+        #: moved in between is never acted on by the one it replaced.
         self._switching = threading.Lock()
+        #: When each running timer ends.
         self._ends: dict[str, datetime] = {}
+        #: Each relay's limit, in seconds.
+        self._limits: dict[str, int] = {}
+        #: Since when each relay that is on has counted against its limit.
+        self._on_since: dict[str, datetime] = {}
         self._listeners: list[Callable[[], None]] = []
         self._task: asyncio.Task[None] | None = None
+
+    def restore_limits(self) -> None:
+        """Read the stored limits back. Called once at startup."""
+        if self._store is None:
+            return
+        limits = self._store.limits()
+        with self._lock:
+            self._limits = dict(limits)
 
     def start(self) -> None:
         """Begin watching relays and deadlines. Call inside the running loop."""
         self._relays.add_listener(self._relays_changed)
+        self._relays_changed()
         self._task = asyncio.get_running_loop().create_task(self._run(), name="pihome-relay-timers")
 
     async def aclose(self) -> None:
@@ -64,7 +85,7 @@ class RelayTimers:
                 await task
 
     def add_listener(self, listener: Callable[[], None]) -> None:
-        """Call ``listener`` when a timer starts or is called off. Quick, must not raise."""
+        """Call ``listener`` when a timer or limit changes. Quick, must not raise."""
         with self._lock:
             self._listeners.append(listener)
 
@@ -86,6 +107,27 @@ class RelayTimers:
         """When a timer will switch this relay off, or ``None`` if none is running."""
         with self._lock:
             return self._ends.get(relay_id)
+
+    def limit(self, relay_id: str) -> int | None:
+        """The longest this relay may stay on, in seconds, or ``None`` for no limit."""
+        with self._lock:
+            return self._limits.get(relay_id)
+
+    def limit_ends_at(self, relay_id: str) -> datetime | None:
+        """When the limit will switch this relay off, or ``None`` if it will not."""
+        with self._lock:
+            return self._limit_end(relay_id)
+
+    def _limit_end(self, relay_id: str) -> datetime | None:
+        limit = self._limits.get(relay_id)
+        since = self._on_since.get(relay_id)
+        if limit is None or since is None:
+            return None
+        return since + timedelta(seconds=limit)
+
+    def _deadline(self, relay_id: str) -> datetime | None:
+        ends = [d for d in (self._ends.get(relay_id), self._limit_end(relay_id)) if d is not None]
+        return min(ends, default=None)
 
     def turn_on_for(self, relay_id: str, seconds: float) -> None:
         """Switch a relay on and off again after ``seconds``. Raises for an unknown relay."""
@@ -109,13 +151,35 @@ class RelayTimers:
             self._announce()
         return cancelled
 
-    def _relays_changed(self) -> None:
-        # A relay that went off owes nobody a switch-off. The service announces the
-        # change itself, so nothing is announced here.
-        state = self._relays.status()
+    def set_limit(self, relay_id: str, seconds: int | None) -> None:
+        """Set or clear a relay's limit. Stored first. Raises for an unknown relay.
+
+        A relay already on counts from now, not from when it went on, so setting a
+        limit never switches a light off the moment it is set.
+        """
+        self._relays.config_for(relay_id)
+        if self._store is not None:
+            self._store.set_limit(relay_id, seconds)
         with self._lock:
-            for relay_id in [r for r in self._ends if not state.get(r, False)]:
-                del self._ends[relay_id]
+            if seconds is None:
+                self._limits.pop(relay_id, None)
+            else:
+                self._limits[relay_id] = seconds
+            if relay_id in self._on_since:
+                self._on_since[relay_id] = self._clock()
+        self._announce()
+
+    def _relays_changed(self) -> None:
+        # The service announces the change itself, so nothing is announced here.
+        state = self._relays.status()
+        now = self._clock()
+        with self._lock:
+            for relay_id, on in state.items():
+                if not on:
+                    self._ends.pop(relay_id, None)
+                    self._on_since.pop(relay_id, None)
+                elif relay_id not in self._on_since:
+                    self._on_since[relay_id] = now
 
     async def _run(self) -> None:
         while True:
@@ -123,14 +187,18 @@ class RelayTimers:
             await self.expire()
 
     async def expire(self) -> list[str]:
-        """Switch off every relay whose timer has run out. Returns their ids."""
+        """Switch off every relay whose timer or limit has run out. Returns their ids."""
         now = self._clock()
         with self._lock:
-            due = [(relay_id, end) for relay_id, end in self._ends.items() if end <= now]
+            due = [
+                (relay_id, deadline)
+                for relay_id in {*self._ends, *self._on_since}
+                if (deadline := self._deadline(relay_id)) is not None and deadline <= now
+            ]
         expired: list[str] = []
-        for relay_id, end in due:
+        for relay_id, deadline in sorted(due):
             try:
-                if await anyio.to_thread.run_sync(self._switch_off, relay_id, end):
+                if await anyio.to_thread.run_sync(self._switch_off, relay_id, deadline):
                     expired.append(relay_id)
             except Exception:
                 logger.exception(
@@ -138,12 +206,13 @@ class RelayTimers:
                 )
         return expired
 
-    def _switch_off(self, relay_id: str, end: datetime) -> bool:
+    def _switch_off(self, relay_id: str, deadline: datetime) -> bool:
         with self._switching:
             with self._lock:
-                if self._ends.get(relay_id) != end:
+                if self._deadline(relay_id) != deadline:
                     return False
-                del self._ends[relay_id]
+                self._ends.pop(relay_id, None)
+                self._on_since.pop(relay_id, None)
             self._relays.turn_off(relay_id)
-        logger.info("relay timer ran out", extra={"relay_id": relay_id})
+        logger.info("relay switched off by its timer or limit", extra={"relay_id": relay_id})
         return True

@@ -491,6 +491,11 @@ A person can switch a relay on for a while: `{"on": true, "for_seconds": 600}` o
 `timer_ends_at` meanwhile. The timer ignores automation, ends if the relay goes off any
 other way, and any later write to the relay calls it off. It does not survive a restart.
 
+A relay can also have a limit, for a light somebody forgets: `{"max_on_seconds": 7200}` on
+`PUT /v1/relays/{id}/limit` switches it off once it has been on for two hours, however it
+went on. `null` removes it. The limit is stored, and every relay reports `max_on_seconds`
+and, while on, `limit_ends_at`. A relay already on when the limit is set counts from then.
+
 Somebody standing in the yard for a long while can tell the house to leave one light
 alone, rather than have it switched on every time they move. That is turning the relay's
 automation off, and every relay reports whether it is on in `automatic` — `true` unless a
