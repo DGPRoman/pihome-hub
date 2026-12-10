@@ -118,6 +118,13 @@ MIGRATIONS: Final[tuple[str, ...]] = (
         turned_off_at TEXT NOT NULL
     ) WITHOUT ROWID;
     """,
+    # 7 — the longest each relay may stay on. No row means no limit.
+    """
+    CREATE TABLE relay_limits (
+        relay_id       TEXT    PRIMARY KEY,
+        max_on_seconds INTEGER NOT NULL CHECK (max_on_seconds > 0)
+    ) WITHOUT ROWID;
+    """,
 )
 
 #: The schema this build understands.

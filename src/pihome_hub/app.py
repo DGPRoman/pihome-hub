@@ -182,6 +182,14 @@ def _restore_automatic(engine: AutomationEngine) -> None:
         logger.info("automation is off for some relays", extra={"relays": sorted(turned_off)})
 
 
+def _restore_limits(timers: RelayTimers) -> None:
+    """Read the relays' limits back. Not fatal, like ``_restore_automatic``."""
+    try:
+        timers.restore_limits()
+    except StorageError:
+        logger.exception("could not read the relays' limits; no relay has one this run")
+
+
 def _start_live(
     app: FastAPI,
     service: RelayService,
@@ -251,7 +259,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # told the house to leave alone.
     _restore_automatic(engine)
 
-    timers = RelayTimers(service)
+    timers = RelayTimers(service, store=RelayAutomationStore(settings.database_path))
+    _restore_limits(timers)
     timers.start()
     app.state.timers = timers
 

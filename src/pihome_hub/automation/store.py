@@ -26,7 +26,7 @@ def _utc_now() -> datetime:
 
 
 class RelayAutomationStore:
-    """The relays whose automation is off, on disk."""
+    """The relays whose automation is off, and each relay's limit, on disk."""
 
     def __init__(self, path: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
         self._path = path
@@ -78,4 +78,22 @@ class RelayAutomationStore:
                     "INSERT INTO automation_off (relay_id, turned_off_at) VALUES (?, ?)"
                     " ON CONFLICT(relay_id) DO NOTHING",
                     (relay_id, self._clock().astimezone(UTC).isoformat()),
+                )
+
+    def limits(self) -> dict[str, int]:
+        """Every relay's limit on how long it stays on, in seconds."""
+        with self._reading() as connection:
+            rows = connection.execute("SELECT relay_id, max_on_seconds FROM relay_limits")
+            return {str(row["relay_id"]): int(row["max_on_seconds"]) for row in rows}
+
+    def set_limit(self, relay_id: str, seconds: int | None) -> None:
+        """Set one relay's limit, or clear it with ``None``."""
+        with self._writing() as connection:
+            if seconds is None:
+                connection.execute("DELETE FROM relay_limits WHERE relay_id = ?", (relay_id,))
+            else:
+                connection.execute(
+                    "INSERT INTO relay_limits (relay_id, max_on_seconds) VALUES (?, ?)"
+                    " ON CONFLICT(relay_id) DO UPDATE SET max_on_seconds = excluded.max_on_seconds",
+                    (relay_id, seconds),
                 )

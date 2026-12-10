@@ -143,6 +143,8 @@ class TestTurningItOff:
             "automatic": False,
             "hold_expires_at": None,
             "timer_ends_at": None,
+            "max_on_seconds": None,
+            "limit_ends_at": None,
         }
         assert read_relay(client)["automatic"] is False
 
