@@ -20,7 +20,7 @@ import pytest
 
 from pihome_hub.__main__ import EXIT_CONFIGURATION_ERROR
 from pihome_hub.config import Settings
-from pihome_hub.self_update import DEFAULT_HEALTH_URL, DEFAULT_ROOT, UNIT
+from pihome_hub.self_update import DEFAULT_DATABASE, DEFAULT_HEALTH_URL, DEFAULT_ROOT, UNIT
 from tests.conftest import build_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -200,7 +200,7 @@ def self_update() -> dict[str, str]:
 
 
 class TestTheSelfUpdateUnits:
-    """The daily update of the hub: root for /opt and the restart, and nothing else."""
+    """The daily update of the hub: root for /opt, the database and the restart, nothing else."""
 
     def test_it_runs_as_root_to_write_the_checkout_the_hub_cannot(
         self, self_update: dict[str, str]
@@ -217,8 +217,20 @@ class TestTheSelfUpdateUnits:
         self, self_update: dict[str, str], service: dict[str, str]
     ) -> None:
         assert Path(service["WorkingDirectory"]) == DEFAULT_ROOT
-        assert self_update["ReadWritePaths"] == service["WorkingDirectory"]
+        assert service["WorkingDirectory"] in self_update["ReadWritePaths"].split()
         assert self_update["ProtectSystem"] == "strict"
+
+    def test_it_reaches_the_database_it_copies_aside(
+        self, self_update: dict[str, str], service: dict[str, str]
+    ) -> None:
+        state = f"/var/lib/{service['StateDirectory']}"
+        assert Path(state) / "hub.db" == DEFAULT_DATABASE
+        assert (
+            DEFAULT_DATABASE.name
+            == Settings.model_fields["database_path"].get_default(call_default_factory=True).name
+        )
+        writable = {path.lstrip("-") for path in self_update["ReadWritePaths"].split()}
+        assert writable == {service["WorkingDirectory"], state}
 
     def test_it_restarts_the_hubs_unit(self) -> None:
         assert UNIT_PATH.name == UNIT
@@ -227,16 +239,20 @@ class TestTheSelfUpdateUnits:
         port = urlsplit(DEFAULT_HEALTH_URL).port
         assert port == Settings.model_fields["port"].default
 
-    def test_it_can_see_neither_the_keys_nor_the_accounts(
+    def test_it_cannot_see_the_keys(
         self, self_update: dict[str, str], service: dict[str, str]
     ) -> None:
         assert "EnvironmentFile" not in self_update
         hidden = {path.lstrip("-") for path in self_update["InaccessiblePaths"].split()}
         assert str(Path(service["EnvironmentFile"]).parent) in hidden
-        assert f"/var/lib/{service['StateDirectory']}" in hidden
 
-    def test_it_keeps_no_capabilities(self, self_update: dict[str, str]) -> None:
-        assert self_update["CapabilityBoundingSet"] == ""
+    def test_it_keeps_only_the_capabilities_the_database_needs(
+        self, self_update: dict[str, str]
+    ) -> None:
+        assert set(self_update["CapabilityBoundingSet"].split()) == {
+            "CAP_DAC_OVERRIDE",
+            "CAP_CHOWN",
+        }
         assert self_update["NoNewPrivileges"] == "yes"
 
     def test_what_it_installs_stays_readable_by_the_hub(self, self_update: dict[str, str]) -> None:

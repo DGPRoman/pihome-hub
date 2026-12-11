@@ -4,9 +4,11 @@
 sets up, as root: it writes ``/opt/pihome-hub`` and restarts the unit. A release is a
 ``vX.Y.Z`` tag on ``main``. The checkout fetches it, switches to it and reinstalls the
 virtualenv the way ``install.sh`` does: the locked, hashed dependencies, then the
-package. It restarts ``pihome-hub.service`` and waits for ``/health``. A release that
-does not come up healthy is undone: the previous commit, the virtualenv as it was
-before, and another restart.
+package. It stops ``pihome-hub.service``, copies the database aside, starts the hub
+and waits for ``/health``. A release that does not come up healthy is undone: the
+previous commit, the virtualenv and the database as they were before, and another
+restart. The database matters because a release may migrate it, and an older build
+refuses a schema newer than its own.
 
 Why tags in the checkout rather than a wheel and a ``.sha256`` from GitHub's releases:
 ``/opt/pihome-hub`` already is a git checkout, ``install.sh`` installs from it, and the
@@ -43,6 +45,8 @@ from typing import Final, Protocol
 DEFAULT_ROOT: Final = Path("/opt/pihome-hub")
 #: The unit restarted onto a new release.
 UNIT: Final = "pihome-hub.service"
+#: The hub's database, in the unit's ``StateDirectory=``, unless hub.env moves it.
+DEFAULT_DATABASE: Final = Path("/var/lib/pihome-hub/hub.db")
 #: The hub's liveness probe, at the default ``PIHOME_PORT``.
 DEFAULT_HEALTH_URL: Final = "http://127.0.0.1:5002/health"
 
@@ -52,6 +56,8 @@ BRANCH: Final = "main"
 _TAG: Final = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 #: The virtualenv as it was before an update, kept until the new one proves healthy.
 _BACKUP: Final = ".venv.previous"
+#: Appended to the database's name for the copy kept until the new release is healthy.
+_DATABASE_BACKUP: Final = ".before-update"
 #: The checkout's own name for main, so a fetch never touches a local branch.
 _TRACKING: Final = f"refs/remotes/{REMOTE}/{BRANCH}"
 
@@ -81,6 +87,7 @@ class Host(Protocol):
 
     def install(self, root: Path, venv: Path) -> None: ...
     def is_active(self, unit: str) -> bool: ...
+    def stop(self, unit: str) -> None: ...
     def restart(self, unit: str) -> None: ...
     def healthy(self, url: str) -> bool: ...
 
@@ -91,6 +98,7 @@ def update(
     host: Host | None = None,
     unit: str = UNIT,
     health_url: str = DEFAULT_HEALTH_URL,
+    database: Path = DEFAULT_DATABASE,
 ) -> UpdateResult:
     """Bring the checkout at ``root`` to the latest release, or leave it as it was."""
     system = host or SystemdHost()
@@ -117,6 +125,7 @@ def update(
     # starting one an operator stopped is not this command's decision.
     if not system.is_active(unit):
         return UpdateResult(Outcome.HUB_NOT_RUNNING, tag, previous)
+    _refuse_an_unreachable_database(database)
 
     venv = root / ".venv"
     backup = root / _BACKUP
@@ -131,18 +140,46 @@ def update(
         msg = f"could not install {tag}, so nothing changed: {_describe(exc)}"
         raise UpdateError(msg) from exc
 
+    saved = _with_name_suffix(database, _DATABASE_BACKUP)
+    try:
+        step = "stop the hub"
+        system.stop(unit)
+        step = f"copy the database at {database} aside"
+        _copy_database(database, saved)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        _restore(root, previous, venv, backup)
+        again = _again(system, unit, health_url)
+        _remove_database(saved)
+        msg = f"could not {step}, so {tag} was not started and nothing changed, {again}: "
+        msg += _describe(exc)
+        raise UpdateError(msg) from exc
+
     if _restarted_healthy(system, unit, health_url):
         _remove(backup)
+        _remove_database(saved)
         return UpdateResult(Outcome.INSTALLED, tag, previous)
 
     _restore(root, previous, venv, backup)
-    again = (
-        "and it is healthy again"
-        if _restarted_healthy(system, unit, health_url)
-        else f"but it still fails the check: see journalctl -u {unit}"
-    )
+    try:
+        system.stop(unit)
+        _put_database_back(database, saved)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        msg = (
+            f"{tag} failed its health check, and its database could not be put back: "
+            f"{_describe(exc)}. The hub is stopped; restore {database} from {saved} "
+            f"by hand, then start {unit}"
+        )
+        raise UpdateError(msg) from exc
+    again = _again(system, unit, health_url)
     msg = f"{tag} failed its health check at {health_url}; rolled back to {previous[:12]}, {again}"
     raise UpdateError(msg)
+
+
+def _again(system: Host, unit: str, health_url: str) -> str:
+    """Restarts what is now checked out, and says how that went."""
+    if _restarted_healthy(system, unit, health_url):
+        return "and it is healthy again"
+    return f"but it still fails the check: see journalctl -u {unit}"
 
 
 def _restarted_healthy(system: Host, unit: str, health_url: str) -> bool:
@@ -190,6 +227,9 @@ class SystemdHost:
         )
         return found.returncode == 0
 
+    def stop(self, unit: str) -> None:
+        _run(["systemctl", "stop", unit])
+
     def restart(self, unit: str) -> None:
         _run(["systemctl", "restart", unit])
 
@@ -228,6 +268,64 @@ def _refuse_an_unusable_checkout(root: Path) -> None:
     if changed:
         msg = f"{root} has local changes, which an update would discard:\n{changed}"
         raise UpdateError(msg)
+
+
+def _refuse_an_unreachable_database(database: Path) -> None:
+    # A running hub has always created its database, so a missing one is a wrong path.
+    try:
+        database.stat()
+    except FileNotFoundError as exc:
+        msg = (
+            f"there is no database at {database} to copy aside: pass --database if hub.env moves it"
+        )
+        raise UpdateError(msg) from exc
+    except OSError as exc:
+        msg = (
+            f"cannot reach the database at {database} to copy it aside: {exc}. "
+            "The installed pihome-hub-self-update.service is older than this release: "
+            "run sudo /opt/pihome-hub/deploy/install.sh once, which lets the update see it"
+        )
+        raise UpdateError(msg) from exc
+
+
+def _copy_database(database: Path, copy: Path) -> None:
+    """With the hub stopped, so the file and any write-ahead log a crash left are one state."""
+    _remove_database(copy)
+    owner = database.stat()
+    for source, target in ((database, copy), (_wal(database), _wal(copy))):
+        if source.exists():
+            # 0600 and the hub's owner, as the original: it holds password hashes.
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with open(fd, "wb") as written, source.open("rb") as read:
+                shutil.copyfileobj(read, written)
+                os.fsync(written.fileno())
+            os.chown(target, owner.st_uid, owner.st_gid)
+
+
+def _put_database_back(database: Path, copy: Path) -> None:
+    """With the hub stopped. The new release's log and shared memory go with it.
+
+    Its log goes before the file comes back, and the old log only after, so a crash
+    between the steps never pairs one release's log with the other's file.
+    """
+    _remove(_with_name_suffix(database, "-shm"))
+    _remove(_wal(database))
+    copy.replace(database)
+    if _wal(copy).exists():
+        _wal(copy).replace(_wal(database))
+
+
+def _remove_database(path: Path) -> None:
+    _remove(path)
+    _remove(_wal(path))
+
+
+def _wal(database: Path) -> Path:
+    return _with_name_suffix(database, "-wal")
+
+
+def _with_name_suffix(path: Path, suffix: str) -> Path:
+    return path.with_name(path.name + suffix)
 
 
 def _restore(root: Path, previous: str, venv: Path, backup: Path) -> None:

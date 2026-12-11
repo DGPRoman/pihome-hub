@@ -12,8 +12,8 @@ commands do the same for the sensor-node's firmware, which sensors fetch over th
 air. Neither needs a database, and so neither opens one.
 
 ``hub update`` brings the hub itself to its latest release and rolls back one that
-fails its health check. It runs as root, from its own daily timer, and opens no
-database either.
+fails its health check. It runs as root, from its own daily timer. It copies the
+database aside and puts it back on a rollback, but never opens it.
 
 Nothing here takes a password as an argument. A command line is visible in ``ps``
 to every account on the machine and is written to shell history, and a password
@@ -39,7 +39,12 @@ from pihome_hub.config import (
     resolve_database_path,
     resolve_sensor_firmware_path,
 )
-from pihome_hub.self_update import DEFAULT_HEALTH_URL, DEFAULT_ROOT, UpdateError
+from pihome_hub.self_update import (
+    DEFAULT_DATABASE,
+    DEFAULT_HEALTH_URL,
+    DEFAULT_ROOT,
+    UpdateError,
+)
 from pihome_hub.self_update import Outcome as HubOutcome
 from pihome_hub.self_update import update as update_hub
 from pihome_hub.sensor_firmware import (
@@ -192,7 +197,7 @@ def _app_update(args: argparse.Namespace, target: Path) -> None:
 
 
 def _hub_update(args: argparse.Namespace) -> None:
-    result = update_hub(args.root, health_url=args.health_url)
+    result = update_hub(args.root, health_url=args.health_url, database=args.hub_database)
     if result.outcome is HubOutcome.NO_RELEASE:
         _out("main has no vX.Y.Z release tag yet; nothing to update to")
     elif result.outcome is HubOutcome.CURRENT:
@@ -378,6 +383,14 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_HEALTH_URL,
         metavar="URL",
         help=f"the hub's /health, if hub.env moves PIHOME_PORT (default: {DEFAULT_HEALTH_URL})",
+    )
+    hub_update.add_argument(
+        "--database",
+        dest="hub_database",
+        type=Path,
+        default=DEFAULT_DATABASE,
+        metavar="PATH",
+        help=f"the hub's database, if hub.env moves it (default: {DEFAULT_DATABASE})",
     )
     hub_update.set_defaults(run_hub=_hub_update)
     _add_firmware_commands(commands)
