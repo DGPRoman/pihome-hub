@@ -5,10 +5,11 @@
 #   journalctl -u pihome-hub-self-update
 #
 # A release is a vX.Y.Z tag on main. This fetches it into the checkout, reinstalls
-# the virtualenv from the lockfile, restarts pihome-hub.service and waits for
-# /health. A release that does not come up healthy is rolled back: the previous
-# commit, the previous virtualenv, another restart. If hub.env moves PIHOME_PORT,
-# add --health-url http://127.0.0.1:PORT/health to ExecStart in a drop-in.
+# the virtualenv from the lockfile, stops pihome-hub.service, copies its database
+# aside, starts it and waits for /health. A release that does not come up healthy is
+# rolled back: the previous commit, virtualenv and database, another restart. If
+# hub.env moves PIHOME_PORT or PIHOME_DATABASE_PATH, add --health-url
+# http://127.0.0.1:PORT/health or --database PATH to ExecStart in a drop-in.
 
 [Unit]
 Description=Update pihome-hub to its latest release, rolling back one that fails
@@ -26,9 +27,8 @@ SyslogIdentifier=pihome-hub-self-update
 # pip may build a dependency from source on a Pi; give it time.
 TimeoutStartSec=30min
 
-# No hub.env and no state directory: an update needs neither the keys nor the
-# accounts, so neither is even visible to it.
-InaccessiblePaths=-/etc/pihome-hub -/var/lib/pihome-hub
+# No hub.env: an update needs no keys, so they are not even visible to it.
+InaccessiblePaths=-/etc/pihome-hub
 # git and pip want a home and a cache; /root is hidden by ProtectHome.
 CacheDirectory=pihome-hub-self-update
 CacheDirectoryMode=0700
@@ -36,10 +36,11 @@ Environment=HOME=%C/pihome-hub-self-update PIP_CACHE_DIR=%C/pihome-hub-self-upda
 Environment=PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1
 
 # -- Sandbox -----------------------------------------------------------------
-# Read-only everywhere but the checkout. The virtualenv must stay readable by
-# pihome, hence the umask.
+# Read-only everywhere but the checkout and the state directory, where the database
+# is copied aside and put back on a rollback: an older build refuses a schema a
+# newer one migrated. The virtualenv must stay readable by pihome, hence the umask.
 ProtectSystem=strict
-ReadWritePaths=/opt/pihome-hub
+ReadWritePaths=/opt/pihome-hub -/var/lib/pihome-hub
 UMask=0022
 ProtectHome=yes
 PrivateTmp=yes
@@ -55,10 +56,11 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 NoNewPrivileges=yes
-# No capabilities at all. Every file it writes is root's and owner-writable, so no
-# DAC override is needed, and systemctl reaches systemd over its private socket,
-# which trusts uid 0 without CAP_SYS_ADMIN.
-CapabilityBoundingSet=
+# Two capabilities, for the database: DAC override to enter pihome's 0700 state
+# directory, chown to leave the copy pihome's. Everything in the checkout is root's
+# and owner-writable, and systemctl reaches systemd over its private socket, which
+# trusts uid 0 without CAP_SYS_ADMIN.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN
 # AF_UNIX for systemd, AF_INET/6 for GitHub, PyPI and /health.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native

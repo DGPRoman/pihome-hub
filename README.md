@@ -684,10 +684,12 @@ while no light is waiting on the hub:
    contains. A checkout already at or past it is current, and nothing else happens;
 2. copy `.venv` aside, check the tag out, and install it the way `install.sh` does: the
    hashed lockfile, then the package;
-3. restart `pihome-hub.service` and wait for `/health` to answer several times in a row;
-4. if it does not, put the old `.venv` and the old commit back and restart again. The
-   unit then exits non-zero, so `systemctl --failed` shows it, and the next day's run
-   tries again.
+3. stop `pihome-hub.service`, copy `hub.db` aside, start it and wait for `/health` to
+   answer several times in a row;
+4. if it does not, put the old `.venv`, the old commit and the old `hub.db` back and
+   restart again: a release may have migrated the database, and an older build refuses a
+   newer schema. The unit then exits non-zero, so `systemctl --failed` shows it, and the
+   next day's run tries again.
 
 ```bash
 sudo systemctl start pihome-hub-self-update.service   # now, rather than tomorrow
@@ -722,9 +724,10 @@ release that has one of those. To release anyway, push a `vX.Y.Z` tag by hand.
 
 **Root, with the rest taken away.** `/opt/pihome-hub` belongs to root so that a hub
 compromised as `pihome` cannot rewrite its own code, which leaves root to update it, and
-restarting a unit is root's too. The unit keeps that and little else: no capabilities at
-all, the whole filesystem read-only except the checkout and its own cache, `/etc/pihome-hub`
-and the state directory not even visible, no devices, `NoNewPrivileges`. Publishing a
+restarting a unit is root's too. The unit keeps that and little else: only the two
+capabilities copying the database needs (`CAP_DAC_OVERRIDE`, `CAP_CHOWN`), the whole
+filesystem read-only except the checkout, the state directory and its own cache,
+`/etc/pihome-hub` not even visible, no devices, `NoNewPrivileges`. Publishing a
 release is cutting a tag, so whoever can push tags to `main` can run code on the Pi; that
 is the same trust the manual `git pull` gave GitHub.
 
