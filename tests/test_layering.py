@@ -18,7 +18,15 @@ SOURCE_ROOT = Path(__file__).resolve().parent.parent / "src" / "pihome_hub"
 #: Packages holding the logic and the state. None of them may know how requests
 #: arrive. ``storage`` is here for the same reason the three domains are: what a
 #: row means must not depend on the shape of the request that wrote it.
-_DOMAINS: Final = ("relays", "sensors", "automation", "storage", "accounts", "devices")
+_DOMAINS: Final = (
+    "relays",
+    "sensors",
+    "automation",
+    "storage",
+    "accounts",
+    "devices",
+    "plan",
+)
 
 #: Everything that would make a domain package depend on being served over HTTP.
 _WEB_FRAMEWORKS: Final = ("fastapi", "starlette", "uvicorn", "pihome_hub.api")
@@ -41,6 +49,8 @@ _ALLOWED_DOMAIN_IMPORTS: Final = {
     # not reach relays: a device is polled and reported, and anything that made one
     # switch a circuit would be automation's to say, not this package's.
     "devices": frozenset({"storage"}),
+    # Where things sit on a drawing of the house. Ids only, so no relay or sensor.
+    "plan": frozenset({"storage"}),
 }
 
 

@@ -20,6 +20,7 @@ flowchart TB
         sensorroutes["v1/sensors.py"]
         ruleroutes["v1/automation.py"]
         deviceroutes["v1/devices.py"]
+        planroutes["v1/plan.py"]
     end
 
     guard["security.py + ratelimit.py<br/>three keys, and sessions with a role"]
@@ -30,6 +31,7 @@ flowchart TB
         engine["automation/engine.py<br/>rules and hold timers"]
         registry["devices/registry.py<br/>address and last answer"]
         poller["devices/poller.py<br/>asks, on an interval"]
+        planstore["plan/store.py<br/>areas, places, revision"]
     end
 
     seam["relays/backend.py<br/><b>RelayBackend</b> protocol"]
@@ -44,11 +46,13 @@ flowchart TB
     sensorroutes -.->|depends on| guard
     ruleroutes -.->|depends on| guard
     deviceroutes -.->|depends on| guard
+    planroutes -.->|depends on| guard
     relayroutes --> relayservice
     ruleroutes --> engine
     sensorroutes --> store
     sensorroutes --> engine
     deviceroutes --> registry
+    planroutes --> planstore
     poller --> registry
     poller -->|GET, with that device's key| device
     engine --> relayservice
@@ -73,8 +77,8 @@ Three rules, each of which holds today and is asserted by
 [`tests/test_layering.py`](../tests/test_layering.py):
 
 1. **No domain package imports FastAPI, Starlette, uvicorn, or `pihome_hub.api`.** Every
-   one of them — `relays`, `sensors`, `automation`, `storage`, `accounts`, `devices` —
-   is plain Python. That is why the whole of the automation engine can be tested by
+   one of them — `relays`, `sensors`, `automation`, `storage`, `accounts`, `devices`,
+   `plan` — is plain Python. That is why the whole of the automation engine can be tested by
    calling it, with no client and no event loop ceremony beyond `asyncio`. `devices`
    makes outbound HTTP requests, which is not the same thing: it holds an HTTP client,
    never a request object, and it would work the same if nothing ever called in.
@@ -88,7 +92,9 @@ Three rules, each of which holds today and is asserted by
    `devices` imports `storage` and nothing else: a device is polled and reported, and
    anything that let one switch a circuit would be `automation`'s to say. `automation`
    imports `storage` as well, for one table: the relays a person has turned automation
-   off for, which is an instruction that has to outlast the process.
+   off for, which is an instruction that has to outlast the process. `plan` imports
+   `storage` and nothing else: it holds ids, never relays or sensors, so a place whose
+   relay left the configuration is kept and simply not drawn.
 3. **Only `app.py` chooses a backend.** The route modules never import `mock` or `gpio`;
    they receive a `RelayService` that already has one.
 
@@ -102,7 +108,7 @@ can reach the code that closes a circuit.
 | --- | --- | --- | --- |
 | `PIHOME_*` environment / `.env` | secrets and process settings: keys, bind address, log level, which backend | `config.py`, as pydantic-settings | flat, one process |
 | YAML files | the house: relay wiring, sensor devices, automation rules | a `config.py` in each of the three domain packages | nested, per installation |
-| SQLite | accounts, and what the service itself writes | `storage/` | rows, mutable at runtime |
+| SQLite | accounts, the house plan, and what the service itself writes | `storage/` | rows, mutable at runtime |
 
 The third is the only one the service writes to, and the only one an operator does not
 edit by hand. It also decides where: `ProtectSystem=strict` leaves the filesystem
@@ -504,7 +510,8 @@ looking in the wrong place.
 ## What is deliberately absent
 
 - **No readings in the database.** There is a SQLite file now, and it holds accounts,
-  where devices announced themselves, and which relays have automation off. Sensor readings stay the latest per device, in memory: a restart forgets
+  where devices announced themselves, which relays have automation off, and the house
+  plan. Sensor readings stay the latest per device, in memory: a restart forgets
   them and every device reports as never-having-reported until it pushes again, which is
   a truthful thing to say rather than a gap.
 - **No history.** Trends need retention and a pruning story on a card with finite write

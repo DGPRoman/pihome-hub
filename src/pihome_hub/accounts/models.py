@@ -31,7 +31,8 @@ class Role(StrEnum):
     "can also delete accounts", and the household case wants the middle:
 
     * ``admin`` — everything, including creating and removing accounts.
-    * ``operator`` — switch relays and read everything. The everyday account.
+    * ``operator`` — switch relays, edit the house plan, and read everything. The
+      everyday account.
     * ``viewer`` — read only. Sees what the house is doing, changes nothing.
 
     The values are the strings stored in the database, which the ``users`` table

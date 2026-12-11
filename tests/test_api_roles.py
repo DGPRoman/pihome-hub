@@ -42,6 +42,11 @@ WRITE_ROUTES: list[tuple[str, str, dict[str, object] | None]] = [
     # Not a switch, but it can switch a light off and keep the rules from putting it
     # back on, which is as much a change to the house as either of those.
     ("PUT", "/v1/relays/porch-light/automatic", {"automatic": False}),
+    (
+        "PUT",
+        "/v1/plan",
+        {"revision": 0, "columns": 16, "rows": 12, "areas": [], "places": []},
+    ),
 ]
 
 #: Every route that only reads it.
@@ -50,6 +55,7 @@ READ_ROUTES = [
     "/v1/relays/porch-light",
     "/v1/sensors",
     "/v1/automation/rules",
+    "/v1/plan",
 ]
 
 

@@ -229,3 +229,50 @@ class TestTheAutomationOffTable:
     def test_when_it_was_turned_off_is_required(self, connection: sqlite3.Connection) -> None:
         with pytest.raises(sqlite3.IntegrityError):
             connection.execute("INSERT INTO automation_off (relay_id) VALUES ('porch-light')")
+
+
+class TestTheHousePlanTables:
+    @pytest.fixture
+    def connection(self, tmp_path: Path) -> Iterator[sqlite3.Connection]:
+        with connect(tmp_path / "hub.db") as connection:
+            migrate(connection)
+            yield connection
+
+    def test_a_database_from_before_gains_all_three(self, tmp_path: Path) -> None:
+        with connect(tmp_path / "hub.db") as connection:
+            for index in range(7):
+                with connection:
+                    connection.executescript(migrations.MIGRATIONS[index])
+                    connection.execute(f"PRAGMA user_version = {index + 1}")
+
+            migrate(connection)
+
+            tables = {
+                row[0]
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+        assert {"plan_meta", "plan_areas", "plan_places"} <= tables
+
+    @pytest.mark.parametrize(("kind", "x"), [("lamp", 0.5), ("relay", 1.5)])
+    def test_a_place_must_be_a_relay_or_sensor_on_the_plan(
+        self, connection: sqlite3.Connection, kind: str, x: float
+    ) -> None:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO plan_places (kind, item_id, x, y) VALUES (?, 'porch-light', ?, 0.5)",
+                (kind, x),
+            )
+
+    def test_there_is_one_meta_row(self, connection: sqlite3.Connection) -> None:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO plan_meta (id, revision, grid_columns, grid_rows)"
+                " VALUES (2, 1, 16, 12)"
+            )
+
+    def test_an_area_is_at_least_a_cell(self, connection: sqlite3.Connection) -> None:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO plan_areas (position, kind, label, x, y, width, height)"
+                " VALUES (0, 'room', 'Kitchen', 0, 0, 0, 1)"
+            )
