@@ -14,8 +14,8 @@ from pihome_hub.storage import (
     connect,
     current_version,
     migrate,
+    migrations,
 )
-from pihome_hub.storage.migrations import MIGRATIONS
 
 
 class TestMigrate:
@@ -37,10 +37,31 @@ class TestMigrate:
     def test_it_resumes_from_a_partially_migrated_database(self, tmp_path: Path) -> None:
         """The case that matters once there are two: version 1 must not run again."""
         with connect(tmp_path / "hub.db") as connection:
-            connection.executescript(MIGRATIONS[0])
+            connection.executescript(migrations.MIGRATIONS[0])
             connection.execute("PRAGMA user_version = 1")
 
             assert migrate(connection) == LATEST_VERSION
+
+    def test_a_migration_failing_halfway_leaves_nothing_behind(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Power lost between two statements must not strand a table at the old version."""
+        applied = len(migrations.MIGRATIONS)
+        broken = (
+            *migrations.MIGRATIONS,
+            "CREATE TABLE a (x); CREATE TABLE b (x); CREATE TABLE a (x);",
+        )
+        monkeypatch.setattr(migrations, "MIGRATIONS", broken)
+        monkeypatch.setattr(migrations, "LATEST_VERSION", len(broken))
+
+        with connect(tmp_path / "hub.db") as connection:
+            with pytest.raises(sqlite3.OperationalError, match="already exists"):
+                migrate(connection)
+
+            assert current_version(connection) == applied
+            assert not connection.in_transaction
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+            assert not tables & {"a", "b"}
 
     def test_it_refuses_a_database_from_a_newer_build(self, tmp_path: Path) -> None:
         """Downgrading would read columns whose meaning this build does not know."""
@@ -98,7 +119,7 @@ class TestTheUsersTable:
 class TestTheMigrationListIsAppendOnly:
     def test_the_recorded_version_matches_the_number_of_migrations(self) -> None:
         """A migration deleted rather than appended to would silently renumber the rest."""
-        assert len(MIGRATIONS) == LATEST_VERSION
+        assert len(migrations.MIGRATIONS) == LATEST_VERSION
 
 
 class TestSessionsFromBeforeRenewal:
@@ -109,7 +130,7 @@ class TestSessionsFromBeforeRenewal:
         with connect(tmp_path / "hub.db") as connection:
             for index in range(4):
                 with connection:
-                    connection.executescript(MIGRATIONS[index])
+                    connection.executescript(migrations.MIGRATIONS[index])
                     connection.execute(f"PRAGMA user_version = {index + 1}")
             connection.execute(
                 "INSERT INTO users (id, username, password_hash, role, created_at)"

@@ -154,12 +154,18 @@ def migrate(connection: sqlite3.Connection) -> int:
         raise SchemaTooNewError(msg)
 
     for index in range(version, LATEST_VERSION):
-        # Each migration is one transaction, so a failure halfway leaves the
-        # database at the last version that fully applied rather than in between.
-        with connection:
-            connection.executescript(MIGRATIONS[index])
-            # No parameter binding: PRAGMA does not accept one. The value is a loop
-            # index over a tuple defined in this file, not anything from outside.
-            connection.execute(f"PRAGMA user_version = {index + 1}")
+        # Each migration is one transaction, version bump included, so a failure
+        # halfway leaves the database at the last version that fully applied.
+        # executescript() commits first and then runs in autocommit, hence the
+        # explicit BEGIN. No parameter binding: PRAGMA does not accept one, and the
+        # value is a loop index over a tuple defined in this file.
+        try:
+            connection.executescript(
+                f"BEGIN; {MIGRATIONS[index]}\nPRAGMA user_version = {index + 1}; COMMIT;"
+            )
+        except BaseException:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
 
     return LATEST_VERSION
