@@ -156,7 +156,7 @@ pihome-hub-admin delete guest
 | Role | May |
 | --- | --- |
 | `admin` | everything, including creating and removing accounts |
-| `operator` | switch relays and read everything — the everyday account |
+| `operator` | switch relays, edit the house plan, and read everything — the everyday account |
 | `viewer` | read only: sees what the house is doing, changes nothing |
 
 On a Pi the database belongs to the service account, so run the tool as that account:
@@ -358,6 +358,8 @@ replaying it does not produce the same result twice.
 | `GET` | `/v1/devices` | Every declared HTTP device, where it announced itself, and what it last answered |
 | `GET` | `/v1/devices/{id}` | Read one device |
 | `POST` | `/v1/devices/{id}/announcements` | A device says where it is — **device key**, not either of the others |
+| `GET` | `/v1/plan` | The [house plan](#the-house-plan): its grid, areas, and where each relay and sensor sits |
+| `PUT` | `/v1/plan` | Replace the house plan — `409` if somebody saved it since it was read |
 
 ```console
 $ curl -H "X-API-Key: $KEY" http://127.0.0.1:5002/v1/relays
@@ -458,6 +460,32 @@ data: {"sensors":[{"id":"porch-motion","motion":false,"last_motion_at":null,...}
 event: sensor
 data: {"id":"porch-motion","motion":true,"last_motion_at":"2026-12-09T14:02:11Z",...}
 ```
+
+### The house plan
+
+Clients can draw the house as a plan, and every phone draws the same one. The plan is a
+grid of `columns` × `rows` cells — 16 × 12 until somebody changes it, 4 to 64 each way.
+Areas are rectangles of whole cells, drawn in the order listed: a `kind` such as `room`,
+`kitchen` or `yard`, which a client draws as `other` if it does not know it, and a
+`label`. Places say where each relay and sensor sits, with `x` and `y` fractions of the
+plan from the top left. Up to 50 areas and 200 places; areas may overlap.
+
+```console
+$ curl -H "X-API-Key: $KEY" http://127.0.0.1:5002/v1/plan
+{"revision":3,"columns":16,"rows":12,
+ "areas":[{"kind":"room","label":"Kitchen","x":0,"y":0,"width":6,"height":4}],
+ "places":[{"kind":"relay","id":"porch-light","x":0.40625,"y":0.25}]}
+```
+
+`PUT /v1/plan` takes the whole plan, with every key, and replaces what is stored. It
+sends back the `revision` it read; the save answers with the next one. If somebody saved
+in between, the answer is `409` and nothing is written, so a client reads the plan again
+rather than overwrite theirs. Until the first save the plan is empty at revision 0. It
+takes an operator, or the relay key, which can therefore rewrite the plan as well.
+Ids are not checked: a place whose relay left the config comes back with it.
+
+Because a `PUT` replaces everything, a field added to the plan later has to be optional,
+with absent meaning "leave it as it is" — or a client that predates it erases it.
 
 ## Automation
 
@@ -754,7 +782,7 @@ src/pihome_hub/
 ├── api/
 │   ├── system.py      /health — unversioned, unauthenticated
 │   ├── android.py     /app — the Android app, for a phone joining without a session
-│   └── v1/            relay, sensor, automation and device routes (authenticated)
+│   └── v1/            relay, sensor, automation, device and plan routes (authenticated)
 ├── relays/
 │   ├── backend.py     RelayBackend protocol — the hardware seam
 │   ├── mock.py        in-memory backend for development, tests and CI
@@ -764,6 +792,7 @@ src/pihome_hub/
 ├── devices/           HTTP devices: where they announced, and the poller that asks
 ├── automation/        rules, the engine that applies them, sunrise/sunset, and which relays have automation off
 ├── accounts/          users, roles, and scrypt password hashing
+├── plan/              the house plan the clients draw, and its revision
 └── storage/           the SQLite file: connection pragmas and schema versioning
 config/                *.example.yaml — copy and edit; the real files are ignored
 deploy/                pihome-hub.service, the app and hub update timers and install.sh — provisioning a Pi

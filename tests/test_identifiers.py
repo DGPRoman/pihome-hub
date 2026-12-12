@@ -17,8 +17,10 @@ from pydantic import ValidationError
 
 from pihome_hub.accounts import InvalidUsernameError
 from pihome_hub.accounts.models import check_username
+from pihome_hub.api.v1.schemas import PlanArea, PlanPlace
 from pihome_hub.automation.models import Action, AutomationRule, Trigger
 from pihome_hub.devices.models import Device, DeviceKind
+from pihome_hub.plan import PlaceKind
 from pihome_hub.relays import RelayConfig
 from pihome_hub.sensors.models import SensorDevice
 
@@ -49,12 +51,22 @@ def _rule(value: str) -> object:
     )
 
 
+def _place(value: str) -> object:
+    return PlanPlace(kind=PlaceKind.RELAY, id=value, x=0.5, y=0.5)
+
+
+def _area_kind(value: str) -> object:
+    return PlanArea(kind=value, label="Kitchen", x=0, y=0, width=1, height=1)
+
+
 CHECKS: list[tuple[str, Callable[[str], object], str]] = [
     ("username", _username, "olya"),
     ("relay id", _relay, "porch-light"),
     ("sensor id", _sensor, "porch-motion"),
     ("device id", _device, "workshop-pc"),
     ("rule id", _rule, "porch-motion-light"),
+    ("place id", _place, "porch-light"),
+    ("area kind", _area_kind, "room"),
 ]
 
 

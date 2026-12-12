@@ -23,6 +23,7 @@ from pihome_hub.api.v1.automation import router as automation_router
 from pihome_hub.api.v1.devices import announce_router
 from pihome_hub.api.v1.devices import read_router as device_read_router
 from pihome_hub.api.v1.events import router as events_router
+from pihome_hub.api.v1.plan import router as plan_router
 from pihome_hub.api.v1.relays import router as relays_router
 from pihome_hub.api.v1.sensor_firmware import router as sensor_firmware_router
 from pihome_hub.api.v1.sensors import ingest_router, read_router
@@ -46,6 +47,7 @@ from pihome_hub.devices import (
 from pihome_hub.devices.poller import DevicePoller
 from pihome_hub.live import RELAYS_TOPIC, LiveEvents, sensor_topic
 from pihome_hub.logging import configure_logging
+from pihome_hub.plan import PlanStore
 from pihome_hub.ratelimit import FailureLimiter
 from pihome_hub.relays import (
     RelayHardwareError,
@@ -435,6 +437,7 @@ def create_app(
         resolved.database_path,
         lifetime=timedelta(seconds=resolved.session_lifetime_seconds),
     )
+    app.state.plan = PlanStore(resolved.database_path)
     app.state.android_app = AndroidApp(resolved.android_app_path)
     app.state.sensor_firmware = SensorFirmware(resolved.sensor_firmware_path)
     if relay_service is not None:
@@ -468,6 +471,7 @@ def create_app(
     app.include_router(automation_router)
     app.include_router(device_read_router)
     app.include_router(announce_router)
+    app.include_router(plan_router)
 
     # Last, and only if asked for. The mount answers every path the routes above
     # did not, so anything registered after it would be unreachable.

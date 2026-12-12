@@ -125,6 +125,36 @@ MIGRATIONS: Final[tuple[str, ...]] = (
         max_on_seconds INTEGER NOT NULL CHECK (max_on_seconds > 0)
     ) WITHOUT ROWID;
     """,
+    # 8 — the house plan: a grid, the areas drawn on it, and where each relay and
+    # sensor sits. The limits are the API's; these checks only keep out nonsense.
+    """
+    CREATE TABLE plan_meta (
+        id           INTEGER PRIMARY KEY CHECK (id = 1),
+        -- Moves on every save, so a client can tell its copy is out of date.
+        revision     INTEGER NOT NULL CHECK (revision >= 1),
+        -- Not "columns" and "rows": ROWS is an SQLite keyword.
+        grid_columns INTEGER NOT NULL CHECK (grid_columns >= 1),
+        grid_rows    INTEGER NOT NULL CHECK (grid_rows >= 1)
+    );
+    CREATE TABLE plan_areas (
+        -- The order they are drawn in.
+        position INTEGER PRIMARY KEY CHECK (position >= 0),
+        kind     TEXT    NOT NULL CHECK (length(kind) BETWEEN 1 AND 32),
+        label    TEXT    NOT NULL CHECK (length(label) BETWEEN 1 AND 100),
+        x        INTEGER NOT NULL CHECK (x >= 0),
+        y        INTEGER NOT NULL CHECK (y >= 0),
+        width    INTEGER NOT NULL CHECK (width >= 1),
+        height   INTEGER NOT NULL CHECK (height >= 1)
+    );
+    CREATE TABLE plan_places (
+        kind    TEXT NOT NULL CHECK (kind IN ('relay', 'sensor')),
+        item_id TEXT NOT NULL,
+        -- Fractions of the plan's width and height, from the top left.
+        x       REAL NOT NULL CHECK (x BETWEEN 0 AND 1),
+        y       REAL NOT NULL CHECK (y BETWEEN 0 AND 1),
+        PRIMARY KEY (kind, item_id)
+    ) WITHOUT ROWID;
+    """,
 )
 
 #: The schema this build understands.

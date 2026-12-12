@@ -10,6 +10,15 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from pihome_hub.accounts import MAX_PASSWORD_LENGTH, Role
 from pihome_hub.automation import AutomationRule
 from pihome_hub.devices import DeviceStatus
+from pihome_hub.plan import (
+    ID_PATTERN,
+    MAX_AREAS,
+    MAX_PLACES,
+    MAX_REVISION,
+    MAX_SIZE,
+    MIN_SIZE,
+    PlaceKind,
+)
 from pihome_hub.sensors import DeviceSnapshot
 
 
@@ -135,6 +144,115 @@ class RelayCollection(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     relays: list[RelayState]
+
+
+def _slug(value: str) -> str:
+    if not ID_PATTERN.fullmatch(value):
+        msg = "use lowercase letters and digits, joined by single hyphens"
+        raise ValueError(msg)
+    return value
+
+
+def _label(value: str) -> str:
+    if value != value.strip() or not value.isprintable():
+        msg = "no spaces at either end, and no control or direction characters"
+        raise ValueError(msg)
+    return value
+
+
+class PlanArea(BaseModel):
+    """A room or a patch of yard on the plan, in whole grid cells."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    kind: Annotated[str, Field(max_length=32), AfterValidator(_slug)] = Field(
+        description="What it is — `room`, `kitchen`, `yard`… Clients draw one they do not know "
+        "as `other`",
+        examples=["room"],
+    )
+    label: Annotated[str, Field(min_length=1, max_length=100), AfterValidator(_label)] = Field(
+        examples=["Kitchen"]
+    )
+    x: int = Field(ge=0, description="Cells from the left")
+    y: int = Field(ge=0, description="Cells from the top")
+    width: int = Field(ge=1, description="In cells")
+    height: int = Field(ge=1, description="In cells")
+
+
+class PlanPlace(BaseModel):
+    """One relay or sensor on the house plan."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    # Lax for the enum, as for ManagedRole: a JSON body can only hold its value.
+    kind: Annotated[PlaceKind, Field(strict=False)]
+    id: Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_slug)] = Field(
+        examples=["porch-light"]
+    )
+    x: float = Field(ge=0, le=1, description="Fraction of the plan's width, from the left")
+    y: float = Field(ge=0, le=1, description="Fraction of the plan's height, from the top")
+
+
+class HousePlan(BaseModel):
+    """The whole plan, at ``PUT /v1/plan``. Every key is required: it replaces the lot."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    revision: int = Field(
+        ge=0, le=MAX_REVISION, description="The revision the plan was read at, from `GET`"
+    )
+    columns: int = Field(ge=MIN_SIZE, le=MAX_SIZE)
+    rows: int = Field(ge=MIN_SIZE, le=MAX_SIZE)
+    areas: list[PlanArea] = Field(max_length=MAX_AREAS, description="In drawing order")
+    places: list[PlanPlace] = Field(max_length=MAX_PLACES)
+
+    @model_validator(mode="after")
+    def _fits_and_places_once(self) -> HousePlan:
+        for index, area in enumerate(self.areas):
+            if area.x + area.width > self.columns or area.y + area.height > self.rows:
+                msg = f"area {index} does not fit in the grid"
+                raise ValueError(msg)
+        keys = [(p.kind, p.id) for p in self.places]
+        if len(keys) != len(set(keys)):
+            msg = "an item is placed twice"
+            raise ValueError(msg)
+        return self
+
+
+class PlanAreaView(BaseModel):
+    """An area as stored. No rules here, so a row from an older build still reads."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    label: str
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+class PlanPlaceView(BaseModel):
+    """A place as stored. No rules here, like PlanAreaView."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: PlaceKind
+    id: str
+    x: float
+    y: float
+
+
+class HousePlanView(BaseModel):
+    """The house plan as stored, at ``GET /v1/plan`` and in answer to ``PUT``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    revision: int = Field(description="0 until the plan is first saved")
+    columns: int
+    rows: int
+    areas: list[PlanAreaView] = Field(description="In drawing order")
+    places: list[PlanPlaceView] = Field(description="By kind, then id")
 
 
 class SensorCollection(BaseModel):
